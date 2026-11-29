@@ -81,6 +81,11 @@ node scripts/board.mjs done <key>     ·   remove <key>
 - History: every change is logged by a DB trigger (`board_item_log`);
   `board.mjs log <key>`; on the page, tap a card → History.
 - Never mark a card done yourself (the done circle is Ryan's).
+- **Two writers since 2026-11-29: Code and the chat app.** Every change is
+  signed Code, Chat or Ryan (see History). `board.mjs` says **NOT SAVED**
+  when someone else changed the card in the last 30 minutes: read what it
+  prints, write ONE status line that keeps their news and yours, rerun with
+  `--confirm`. Never `--confirm` without merging.
 
 ## Looking up someone's message — texts first, automatically
 
@@ -117,6 +122,12 @@ agent memory `chat-sync-procedure`.
   the chat app's memory ("NOTHING TO PUSH" = already current).
 - A sync that fails gets one plain line to Ryan and `chat-sync.py pull-fail
   "<why>"`. Never work around a missing tool.
+- **What the chat app reaches by itself (2026-11-29):** the Board, live, through
+  the Mission Control connector (`app/api/mcp`, `lib/boardChat.ts`; works in
+  voice); project and deal files, live, in typed chats (the desktop app's
+  folder link to `~/Projects`; its guide is `PROJECTS/CHAT_CLAUDE.md`). The
+  sync above still carries everything else. Agent memory is not readable
+  from the chat app.
 
 ## When Ryan says "wrap"
 
