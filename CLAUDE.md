@@ -98,6 +98,26 @@ Say in one line what you're checking before you search so he can
 redirect early. (2026-11-03: ten steps of searching before "check my
 texts" — don't repeat it.)
 
+## Chat sync — the Claude chat app and this agent share notes (2026-11-28)
+
+Ryan talks ideas through with the chat app (voice) and builds here. One
+script keeps the two in step: `python3 ~/Projects/PROJECTS/bridge/chat-sync.py`.
+No scheduled jobs; it runs inside whatever chat he has open. Full steps:
+agent memory `chat-sync-procedure`.
+
+- **`CHAT-SYNC DUE` in your context** (a hook prints it at the start of a
+  chat and when he comes back after a while) → run `chat-sync.py
+  pull-begin` and follow the steps it prints. Answer him first if his
+  message plainly doesn't depend on chat-side news. Pull first when he says
+  "check", "pick up the handoff", or mentions something he told the chat app.
+- **`HANDOFF WAITING`** after a pull → he said "send this to Code" in the
+  chat app. Read the brief (the `chat-areas-handoff-to-code-*` note in
+  memory), ask him the open questions, then build.
+- **At wrap** → `chat-sync.py push-begin` sends the Board + recent news to
+  the chat app's memory ("NOTHING TO PUSH" = already current).
+- A sync that fails gets one plain line to Ryan and `chat-sync.py pull-fail
+  "<why>"`. Never work around a missing tool.
+
 ## When Ryan says "wrap"
 
 "Wrap" is a defined procedure — see the canonical version in
@@ -121,6 +141,8 @@ texts" — don't repeat it.)
 8. Run `node scripts/wrap-check.mjs` — it saves the notes, verifies all of
    the above, fast-forwards the main checkout, refreshes the Projects page
    and starts a silent Drive backup. Done when it says **All clear**.
+9. Send the chat app where things stand: `python3
+   ~/Projects/PROJECTS/bridge/chat-sync.py push-begin` (see "Chat sync").
 
 **Several chats wrapping at once (2026-11-24).** The memo repo and the
 Board are shared, so the check sees every chat's open notes. It handles

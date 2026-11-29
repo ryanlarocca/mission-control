@@ -220,4 +220,18 @@ console.log(`Wrap check — ${today}\n`)
 for (const s of ok) console.log(`  ✅ ${s}`)
 for (const s of warn) console.log(`  ⚠️  ${s}`)
 console.log(warn.length ? `\n${warn.length} thing(s) to fix before calling the wrap done.` : "\nAll clear — the wrap is complete.")
+
+// ── chat sync (2026-11-28): a pointer, never a warning ──────────────────────
+// The chat app's memory gets the Board + recent news after a wrap. That step
+// needs tools only a chat has, so this only says whether it is due.
+if (!warn.length) {
+  try {
+    const sync = path.join(MEMOS, "bridge/chat-sync.py")
+    if (fs.existsSync(sync)) {
+      const state = execFileSync("python3", [sync, "push-check"], { encoding: "utf8", timeout: 90_000 }).trim()
+      if (state.startsWith("BEHIND")) console.log(`\n→ Last step: the chat app is behind. Run: python3 ${sync} push-begin`)
+      else if (state.startsWith("CURRENT")) console.log("\n→ Chat app already has the current state.")
+    }
+  } catch { /* the pointer is optional */ }
+}
 process.exit(warn.length ? 1 : 0)
