@@ -13,8 +13,9 @@ import { addCard, boardText, historyText, setDone, updateCard } from "@/lib/boar
 //   • READ  — the URL carries a long secret (/api/mcp/<MC_MCP_SECRET>); the
 //     path is public in middleware.
 //   • WRITE — the change tools exist only when the request also carries the
-//     write key (header "X-MC-Key: <MC_MCP_WRITE_KEY>", or Authorization:
-//     Bearer), which Ryan pastes into the connector's "Request headers" box.
+//     write key (header "x-project-key: <MC_MCP_WRITE_KEY>" — a name the
+//     connector dialog offers without approval; x-mc-key / Authorization: Bearer
+//     also work), which Ryan pastes into the connector's "Request headers" box.
 //     Without it they aren't listed and can't be called.
 // Board logic + the same-card guard live in lib/boardChat.ts.
 export const dynamic = "force-dynamic"
@@ -119,7 +120,13 @@ function same(given: string, want: string | undefined): boolean {
 }
 
 function writeKeyOk(req: Request): boolean {
-  const h = req.headers.get("x-mc-key") ?? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? ""
+  // x-project-key = one of the header names the Claude connector dialog offers
+  // without Anthropic approval (custom names like x-mc-key need approval).
+  const h =
+    req.headers.get("x-project-key") ??
+    req.headers.get("x-mc-key") ??
+    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ??
+    ""
   return same(h.trim(), process.env.MC_MCP_WRITE_KEY)
 }
 
