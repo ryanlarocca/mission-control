@@ -141,7 +141,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ secret: string
     return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, { status: 400 })
   }
   const batch = Array.isArray(body)
-  const replies = (await Promise.all((batch ? body : [body]).map((m) => handle(m as RpcMsg)))).filter(Boolean)
+  const msgs: unknown[] = Array.isArray(body) ? body : [body]
+  const replies = (await Promise.all(msgs.map((m) => handle(m as RpcMsg)))).filter(Boolean)
   if (!replies.length) return new NextResponse(null, { status: 202 })
   return NextResponse.json(batch ? replies : replies[0])
 }
