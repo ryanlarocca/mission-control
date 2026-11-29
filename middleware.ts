@@ -76,6 +76,12 @@ const PUBLIC_PATHS = [
   // One-click unsubscribe (RFC 8058) — recipients + mail providers hit this
   // with no session; token is HMAC-signed per contact.
   "/api/campaign/unsub",
+  // Mission Control connector for the Claude chat app (MVP 2026-11-29): auth =
+  // long secret in the URL, checked inside the route; read-only.
+  "/api/mcp",
+  // Connector clients probe /.well-known/oauth-* first; they must get a plain
+  // 404 ("no sign-in needed"), not a redirect to the login page.
+  "/.well-known",
 ]
 
 export async function middleware(request: NextRequest) {
