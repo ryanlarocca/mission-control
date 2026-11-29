@@ -23,7 +23,14 @@
 // --notes: where the project's notes live, relative to ~/Projects/PROJECTS
 // ("deals/261-bieber-dr.md", "taxes/PROJECT_MEMO.md") or "memory/<file>.md"
 // (agent memory); comma-separated for several. Every write here is stamped
-// updated_by "Claude"; a DB trigger logs each change to board_item_log.
+// with who made it (updated_by "Code", or "Chat" with --by chat — the Claude
+// app working in the mini's folder); a DB trigger logs each change to board_item_log.
+//
+// SAME-CARD GUARD (2026-11-29): Code and Chat can both edit the board. If a
+// card was changed by someone else (the other side, or Ryan on the page) in the
+// last 30 minutes, update/add refuse and print the card as it is now: re-read
+// it, fold both updates into one status line, run again with --confirm. The
+// save itself only goes through if the card didn't change since it was read.
 //
 // Lanes: you = Your move · waiting = Waiting on someone · me = I'm handling.
 // Reads LRG_SUPABASE_URL / LRG_SUPABASE_SERVICE_KEY from the environment or
@@ -123,13 +130,13 @@ async function upsert(key, row) {
   const now = new Date().toISOString()
   if (existing) {
     if (!Object.keys(row).length) return existing
-    const { data, error } = await sb.from("board_items").update({ ...row, updated_at: now, updated_by: "Claude" }).eq("id", existing.id).select(COLS).single()
-    if (error) die(error.message)
+    guard(existing)
+    const data = await save(existing, row)
     return { ...data, _updated: true }
   }
   if (!row.title) die(`no card with key "${key}" yet, so --title is required`)
   if (!row.due_date) die(`a new card needs a next check-in date: --due YYYY-MM-DD (or --hold YYYY-MM-DD)`)
-  const { data, error } = await sb.from("board_items").insert({ key, lane: "you", source: "chat", updated_by: "Claude", ...row }).select(COLS).single()
+  const { data, error } = await sb.from("board_items").insert({ key, lane: "you", source: "chat", updated_by: BY, ...row }).select(COLS).single()
   if (error) die(error.message)
   return { ...data, _created: true }
 }
@@ -143,6 +150,31 @@ function line(c) {
 
 const [cmd, ...argv] = process.argv.slice(2)
 const { flags, rest } = parseFlags(argv)
+const BY = /^chat$/i.test(String(flags.by ?? "")) ? "Chat" : "Code"
+const GUARD_MIN = 30
+const writer = (w) => (w === "Claude" ? "Code" : w) // cards stamped before 11-29 say "Claude" = Code
+// The other side (or Ryan) changed this card minutes ago → don't write over it blind.
+function guard(existing) {
+  if (flags.confirm) return
+  const by = writer(existing.updated_by)
+  if (!by || by === BY) return
+  const mins = (Date.now() - Date.parse(existing.updated_at)) / 60_000
+  if (mins >= GUARD_MIN) return
+  console.error(`board: NOT SAVED — ${by} changed "${existing.title}" ${Math.max(0, Math.round(mins))} min ago. The card right now:
+  status:  ${existing.next_step ?? "(none)"}
+  lane:    ${existing.lane}${existing.waiting_on ? ` (waiting on ${existing.waiting_on})` : ""}
+  check-in: ${existing.due_date ?? "(none)"}${existing.on_hold ? " (on hold)" : ""}
+Keep ${by}'s news: write one status line that has both updates, then run the same command again with --confirm.`)
+  process.exit(2)
+}
+// Save only if nobody changed the card since we read it (closes the split-second gap).
+async function save(existing, patch) {
+  const { data, error } = await sb.from("board_items").update({ ...patch, updated_at: new Date().toISOString(), updated_by: BY })
+    .eq("id", existing.id).eq("updated_at", existing.updated_at).select(COLS).maybeSingle()
+  if (error) die(error.message)
+  if (!data) die(`NOT SAVED — "${existing.title}" changed a moment ago. Run list (or log ${existing.key}), then try again.`)
+  return data
+}
 
 if (!cmd || cmd === "list") {
   const since = new Date(Date.now() - 7 * 86_400_000).toISOString()
@@ -173,15 +205,15 @@ if (!cmd || cmd === "list") {
   const row = rowFromFlags(flags)
   if (!Object.keys(row).length) die("nothing to change")
   if (row.on_hold && !(row.due_date ?? existing.due_date)) die("on hold needs a date to come back (--hold YYYY-MM-DD)")
-  const { data, error } = await sb.from("board_items").update({ ...row, updated_at: new Date().toISOString(), updated_by: "Claude" }).eq("id", existing.id).select(COLS).single()
-  if (error) die(error.message)
+  guard(existing)
+  const data = await save(existing, row)
   console.log(`updated: ${data.title}${data.on_hold ? ` (on hold until ${data.due_date})` : ""}`)
 } else if (cmd === "done" || cmd === "reopen") {
   const ref = rest[0] ?? flags.key
   const existing = ref ? await find(ref) : null
   if (!existing) die(`no card "${ref}"`)
   const done = cmd === "done"
-  const { error } = await sb.from("board_items").update({ status: done ? "done" : "open", done_at: done ? new Date().toISOString() : null, updated_at: new Date().toISOString(), updated_by: "Claude" }).eq("id", existing.id)
+  const { error } = await sb.from("board_items").update({ status: done ? "done" : "open", done_at: done ? new Date().toISOString() : null, updated_at: new Date().toISOString(), updated_by: BY }).eq("id", existing.id)
   if (error) die(error.message)
   console.log(`${done ? "done" : "reopened"}: ${existing.title}`)
 } else if (cmd === "remove") {
@@ -209,10 +241,10 @@ if (!cmd || cmd === "list") {
   const existing = ref ? await find(ref) : null
   if (!existing) die(`no card "${ref}"`)
   const now = new Date().toISOString()
-  const { error } = await sb.from("board_items").update({ updated_at: now, updated_by: "Claude" }).eq("id", existing.id)
+  const { error } = await sb.from("board_items").update({ updated_at: now, updated_by: BY }).eq("id", existing.id)
   if (error) die(error.message)
   const why = typeof flags.why === "string" ? flags.why : null
-  const { error: e2 } = await sb.from("board_item_log").insert({ item_id: existing.id, kind: "checked", by_who: "Claude", title: existing.title, next_step: existing.next_step, lane: existing.lane, waiting_on: existing.waiting_on, due_date: existing.due_date, on_hold: existing.on_hold, note: why })
+  const { error: e2 } = await sb.from("board_item_log").insert({ item_id: existing.id, kind: "checked", by_who: BY, title: existing.title, next_step: existing.next_step, lane: existing.lane, waiting_on: existing.waiting_on, due_date: existing.due_date, on_hold: existing.on_hold, note: why })
   if (e2) die(e2.message)
   console.log(`checked: ${existing.title}${why ? ` (${why})` : ""}`)
 } else if (cmd === "log") {
