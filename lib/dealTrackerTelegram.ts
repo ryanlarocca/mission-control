@@ -12,6 +12,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js"
 import {
   buttonsFor,
+  enterTheirMove,
   nudgeCardText,
   parseDealCallback,
   parseNudgeHeader,
@@ -177,6 +178,21 @@ export async function handleDealCallback(cb: DealCallbackQuery, deps: { tg?: TgC
     return
   }
 
+  if (parsed.action === "h") {
+    // ✔️ Handled: he dealt with it somewhere else (a call, in person, another chat). Nothing is sent.
+    const at = now()
+    try {
+      await updateDeal(sb, deal.id, { ...enterTheirMove(at), watch_through: at.toISOString() }, at)
+      await logDealEvent(sb, deal.id, "outbound", "ryan", { handled: true, via: "telegram", card_message_id: mid ?? null })
+    } catch (e) {
+      await answer(`⚠️ ${e instanceof Error ? e.message : String(e)}`)
+      return
+    }
+    await answer("Handled — their move")
+    await appendLine(tg, cb, tapResultLine({ kind: "handled" }), [])
+    return
+  }
+
   const action = parsed.action === "p" ? "pause" : parsed.action === "x" ? "pass" : "call"
   let res
   try {
@@ -222,7 +238,10 @@ const NUDGE_CARD_FOOTER = "Reply to this card to change the wording."
  * true when handled (the caller stops). Only reply-to-a-deal's-latest-nudge-
  * card is handled; everything else returns false and falls through.
  */
-export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: TgCall; sb?: SupabaseClient; now?: () => Date } = {}): Promise<boolean> {
+export async function handleDealDraftReply(
+  msg: DealReplyMessage,
+  deps: { tg?: TgCall; sb?: SupabaseClient; now?: () => Date; redraft?: (deal: TrackedDeal, gist: string, now: Date) => Promise<{ text?: string; error?: string }> } = {},
+): Promise<boolean> {
   const repliedId = msg.reply_to_message?.message_id
   const body = (msg.text ?? "").trim()
   const chatId = msg.chat?.id
@@ -236,7 +255,7 @@ export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: T
   let sb: SupabaseClient
   try {
     sb = deps.sb ?? (await client())
-    deal = await getDealByCard(sb, repliedId, "nudge")
+    deal = await getDealByCard(sb, repliedId)
   } catch (e) {
     // Never let a nudge rewrite fall through to a send path.
     if (!looksLikeNudgeCard) return false
@@ -254,9 +273,14 @@ export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: T
   }
 
   const at = now()
+  // What he types is a gist (Ryan 2026-11-30: "a gist is appropriate always"):
+  // the drafter rewrites the message from it. If the rewrite fails, his words
+  // go on the card as typed, and the card says so.
+  const redraft = await (deps.redraft ?? (await import("./dealTrackerDraft")).redraftFromGist)(deal, body, at)
+  const wording = (redraft.text ?? body).slice(0, 3000)
   let updated: TrackedDeal | null
   try {
-    updated = await updateDeal(sb, deal.id, { nudge_draft: body.slice(0, 3000) }, at)
+    updated = await updateDeal(sb, deal.id, { nudge_draft: wording, card_message_id: repliedId, card_kind: "nudge" }, at)
   } catch (e) {
     await say(`⚠️ Couldn't save the new wording — ${e instanceof Error ? e.message : String(e)}. Nothing was sent.`)
     return true
@@ -265,7 +289,7 @@ export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: T
     await say("⚠️ That deal is gone. Nothing was sent.")
     return true
   }
-  await logDealEvent(sb, deal.id, "draft_edit", "ryan", { text: updated.nudge_draft, card_message_id: repliedId, via: "telegram" })
+  await logDealEvent(sb, deal.id, "draft_edit", "ryan", { text: updated.nudge_draft, gist: body.slice(0, 2000), rewrite_error: redraft.error ?? null, card_message_id: repliedId, via: "telegram" })
 
   const header = parseNudgeHeader(msg.reply_to_message?.text)
   const holding = !!updated.call_hold_until && updated.call_hold_until > pacificDate(at)
@@ -277,8 +301,9 @@ export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: T
     reply_markup: { inline_keyboard: buttonsFor("nudge", updated.id, { withoutCall: holding, replyDraft: updated.state === "your_move" }) },
     disable_web_page_preview: true,
   })
+  const how = redraft.text ? "Rewritten from your note" : `Couldn't rewrite it (${redraft.error}), so your words are on the card as typed`
   await say(edited?.ok
-    ? "✏️ New wording saved on the card — tap ✅ Send nudge to send it."
-    : "✏️ New wording saved (the card couldn't be redrawn) — tap ✅ Send nudge on the card to send it.")
+    ? `✏️ ${how}:\n\n${wording}\n\nTap ✅ Send on the card, or reply to the card again to change it.`
+    : `✏️ ${how} (the card couldn't be redrawn):\n\n${wording}\n\nTap ✅ Send on the card to send it.`)
   return true
 }

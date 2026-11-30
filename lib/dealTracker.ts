@@ -402,7 +402,7 @@ export function owedCardText(
 // ─── Buttons ───────────────────────────────────────────────────────────────
 
 export const DEAL_CB_PREFIX = "dt:"
-export type DealCbAction = "s" | "p" | "x" | "c" | "r"
+export type DealCbAction = "s" | "p" | "x" | "c" | "r" | "h"
 
 export interface InlineButton {
   text: string
@@ -427,14 +427,18 @@ export function buttonsFor(kind: CardKind, id: string, opts: { withoutCall?: boo
     { text: "Pause 30 days", callback_data: `${DEAL_CB_PREFIX}p:${id}` },
     { text: "Pass", callback_data: `${DEAL_CB_PREFIX}x:${id}` },
   ]
-  if (!opts.withoutCall) row2.push({ text: "📞 Call", callback_data: `${DEAL_CB_PREFIX}c:${id}` })
   rows.push(row2)
+  // Row 3: 📞 Call · ✔️ Handled ("I dealt with it elsewhere": their move, fresh clock, nothing sent).
+  const row3: InlineButton[] = []
+  if (!opts.withoutCall) row3.push({ text: "📞 Call", callback_data: `${DEAL_CB_PREFIX}c:${id}` })
+  row3.push({ text: "✔️ Handled", callback_data: `${DEAL_CB_PREFIX}h:${id}` })
+  rows.push(row3)
   return rows
 }
 
 /** "dt:s:<uuid>" → { action, id }; null for anything else. */
 export function parseDealCallback(data: string | null | undefined): { action: DealCbAction; id: string } | null {
-  const m = /^dt:([spxcr]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(data ?? "")
+  const m = /^dt:([spxcrh]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(data ?? "")
   return m ? { action: m[1] as DealCbAction, id: m[2].toLowerCase() } : null
 }
 
@@ -444,12 +448,14 @@ export function tapResultLine(
     | { kind: "sent"; how: string; at: Date; nowTheirMove?: boolean }
     | { kind: "paused"; until: string }
     | { kind: "passed" }
+    | { kind: "handled" }
     | { kind: "calling"; until: string },
 ): string {
   switch (r.kind) {
     case "sent": return `✅ Sent as ${r.how} · ${fmtTime(r.at)}${r.nowTheirMove ? " · now their move" : ""}`
     case "paused": return `⏸ Paused to ${fmtDateKey(r.until)}`
     case "passed": return "🚫 Passed"
+    case "handled": return "✔️ Handled — their move now, the 3-day clock starts today"
     case "calling": return `📞 You're calling — back on the list ${fmtDateKey(r.until)} if nothing moves`
   }
 }

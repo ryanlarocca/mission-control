@@ -17,6 +17,7 @@ Rules:
 - Never state a price, offer, term or date that is not already in the thread or the deal facts.
 - NEVER apologize and never explain a slow reply ("sorry for the delay", "been buried", "sorry for the slow reply" are banned), however long it has been. He writes from strength: after a long gap he simply picks the conversation back up, the way a busy buyer would (how's it going, seeing anything new, what happened with that one).
 - Never invent facts or names. NEVER write a phone number or a link.
+- Plain punctuation only: no em dashes or semicolons. He types on a phone.
 - In a group text, address the group.
 Output only the message text, nothing else.`
 
@@ -123,5 +124,53 @@ export async function draftReply(deal: TrackedDeal, now: Date = new Date()): Pro
     return { error: "the draft broke a rule (a phone number, a link or a list) — reply to the card with your own wording" }
   } catch (e) {
     return { error: `the drafter failed (${e instanceof Error ? e.message : String(e)}) — reply to the card with your own wording` }
+  }
+}
+
+const NUDGE_SYSTEM = `You write one short follow-up message that a real-estate investor (the owner) will send, after he approves it, to someone who brought him a property deal and has gone quiet.
+
+Rules:
+- Sound like the owner's own messages in the thread you are shown.
+- A text: 1–2 short sentences. An email: 2–4 plain sentences, no lists, no sign-off block, no subject line.
+- No pressure, never "just checking in" or "circling back". NEVER apologize or explain a slow reply.
+- Never invent facts, prices, dates or names. NEVER write a phone number or a link.
+- Plain punctuation only: no em dashes or semicolons. He types on a phone.
+- In a group text, address the group.
+Output only the message text, nothing else.`
+
+const GIST_RULES = `
+
+THE OWNER'S NOTE decides what the message says. It is his instruction for this message: the points to make, the tone, what to leave out. Follow it over everything above except the hard bans (no phone numbers, no links, no apology, no invented facts). Use his own words and phrasing where you can; he talks plainly and directly. If the note already reads like the finished message, use it almost word for word and only fix typos and dictation mistakes. A price or term he states in the note is his to state: use it.`
+
+/**
+ * Rewrite the card's message from his typed note (a gist, a correction, or the
+ * message itself). Never throws: { text } or { error }.
+ */
+export async function redraftFromGist(deal: TrackedDeal, gist: string, now: Date = new Date()): Promise<{ text?: string; error?: string }> {
+  const thread = await fetchDealThread(deal, now)
+  const reply = deal.state === "your_move"
+  try {
+    const { completeText, SONNET } = await import("./llm")
+    const prompt = [
+      replyPrompt(deal, thread, pacificDate(now)),
+      "",
+      deal.nudge_draft ? `The draft he is replacing:\n${deal.nudge_draft}` : "",
+      "",
+      `THE OWNER'S NOTE:\n${gist.slice(0, 2000)}`,
+    ].filter((x, i, a) => x !== "" || a[i - 1] !== "").join("\n")
+    const out = await completeText({
+      model: SONNET,
+      system: (reply ? REPLY_SYSTEM : NUDGE_SYSTEM) + GIST_RULES,
+      prompt,
+      maxTokens: 600,
+      thinking: false,
+      tag: "[deal-tracker/gist]",
+      lane: "drafts",
+    })
+    const text = out.text.trim().replace(/^["“]|["”]$/g, "").trim()
+    if (replyAcceptable(text, deal)) return { text }
+    return { error: "the rewrite broke a rule (a phone number, a link or a list)" }
+  } catch (e) {
+    return { error: `the drafter failed (${e instanceof Error ? e.message : String(e)})` }
   }
 }

@@ -290,9 +290,11 @@ describe("cards", () => {
   it("buttons + callback data", () => {
     expect(buttonsFor("nudge", ID)).toEqual([
       [{ text: "✅ Send nudge", callback_data: `dt:s:${ID}` }],
-      [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }, { text: "📞 Call", callback_data: `dt:c:${ID}` }],
+      [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }],
+      [{ text: "📞 Call", callback_data: `dt:c:${ID}` }, { text: "✔️ Handled", callback_data: `dt:h:${ID}` }],
     ])
-    expect(buttonsFor("reply", ID, { withoutCall: true })).toEqual([[{ text: "✍️ Draft a text", callback_data: `dt:r:${ID}` }], [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }]])
+    expect(buttonsFor("reply", ID, { withoutCall: true })).toEqual([[{ text: "✍️ Draft a text", callback_data: `dt:r:${ID}` }], [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }], [{ text: "✔️ Handled", callback_data: `dt:h:${ID}` }]])
+    expect(parseDealCallback(`dt:h:${ID}`)).toEqual({ action: "h", id: ID })
     expect(buttonsFor("owed", ID, { channel: "email" })[0][0].text).toBe("✍️ Draft an email")
     expect(buttonsFor("nudge", ID, { replyDraft: true })[0][0].text).toBe("✅ Send")
     expect(parseDealCallback(`dt:r:${ID}`)).toEqual({ action: "r", id: ID })
@@ -524,12 +526,12 @@ describe("Telegram", () => {
     expect(calls.map((c) => c.method)).toEqual(["answerCallbackQuery", "editMessageReplyMarkup"])
   })
 
-  it("a typed reply to the nudge card becomes the draft, verbatim, and redraws the card", async () => {
+  it("a typed reply to the nudge card is a gist: the rewrite becomes the draft and the card is redrawn", async () => {
     const tables: Record<string, Row[]> = { tracked_deals: [deal() as unknown as Row], tracked_deal_events: [] }
     const { calls, tg } = fakeTg()
     const handled = await handleDealDraftReply(
       { message_id: 901, chat: { id: 42 }, text: "  Hey Pat, still on for 1.05 at 12 Oak?  ", reply_to_message: { message_id: 900, text: cardText } },
-      { tg, sb: fakeSb(tables), now: () => at("2026-11-08", "09:00") },
+      { tg, sb: fakeSb(tables), now: () => at("2026-11-08", "09:00"), redraft: async (_d, gist) => ({ text: gist.trim() }) },
     )
     expect(handled).toBe(true)
     expect(tables.tracked_deals[0].nudge_draft).toBe("Hey Pat, still on for 1.05 at 12 Oak?")
@@ -544,9 +546,14 @@ describe("Telegram", () => {
     const tables: Record<string, Row[]> = { tracked_deals: [deal() as unknown as Row], tracked_deal_events: [] }
     const { calls, tg } = fakeTg()
     expect(await handleDealDraftReply({ message_id: 5, chat: { id: 42 }, text: "call her back", reply_to_message: { message_id: 777, text: "📞 Missed call" } }, { tg, sb: fakeSb(tables) })).toBe(false)
-    // A reply card (not a nudge card) with the same id also falls through.
-    tables.tracked_deals[0].card_kind = "reply"
-    expect(await handleDealDraftReply({ message_id: 5, chat: { id: 42 }, text: "ok", reply_to_message: { message_id: 900, text: "💬 12 Oak St" } }, { tg, sb: fakeSb(tables) })).toBe(false)
     expect(calls).toEqual([])
+    // A typed reply to a your-move card is a gist too: the rewrite goes on the card, nothing is sent.
+    tables.tracked_deals[0].card_kind = "reply"
+    tables.tracked_deals[0].state = "your_move"
+    const redraft = async (_d: unknown, gist: string) => ({ text: `REWRITE(${gist})` })
+    expect(await handleDealDraftReply({ message_id: 5, chat: { id: 42 }, text: "ask about new deals", reply_to_message: { message_id: 900, text: "💬 12 Oak St" } }, { tg, sb: fakeSb(tables), redraft })).toBe(true)
+    expect(tables.tracked_deals[0].nudge_draft).toBe("REWRITE(ask about new deals)")
+    expect(tables.tracked_deals[0].card_kind).toBe("nudge")
+    expect(calls.some((c) => c.method === "editMessageText")).toBe(true)
   })
 })

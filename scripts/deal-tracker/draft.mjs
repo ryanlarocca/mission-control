@@ -13,6 +13,7 @@ Rules:
 - No pressure, never "just checking in" or "circling back". NEVER apologize or explain a slow reply ("sorry for the delay", "been buried" are banned): he writes from strength and simply picks the conversation back up.
 - Never invent facts, prices, dates or names.
 - NEVER write a phone number or a link.
+- Plain punctuation only: no em dashes or semicolons. He types on a phone.
 - In a group text, address the group, not one person.
 - When told this is the last nudge, say plainly that he will take silence as a no for now.
 Output only the message text, nothing else.`
