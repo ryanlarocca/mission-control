@@ -151,6 +151,10 @@ export function alertLineFor(deal, ownMailbox) {
 /** The telegram_alert_subjects row (same columns lib/alertSubject.ts writes), or null without a card. */
 export function alertSubjectRow(messageId, deal, ownMailbox) {
   if (typeof messageId !== "number" || !deal.relationship_id) return null
+  // Personal-cell threads get NO alert subject: a typed reply to the card would
+  // otherwise be sent to this person from the office line. He answers those
+  // from his own phone.
+  if (deal.channel === "cell" || deal.channel === "cell_group") return null
   return {
     message_id: messageId,
     kind: "relationship",

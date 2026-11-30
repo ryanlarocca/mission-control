@@ -16,6 +16,7 @@ import { ACTIVE_STATES, TEXT_CHANNELS, fetchTexts, last10, ourMailboxes, textRow
 export const CHECK_EVERY_MS = 14 * 60 * 1000
 export const TEXT_FAILS_BEFORE_ALERT = 4
 export const POST_GAP_MS = 400
+export const TEXTS_OVERLAP_MS = 3 * 60 * 60 * 1000
 export const SETTINGS_KEY = "deal_tracker"
 
 /**
@@ -100,7 +101,16 @@ async function safe(ctx, what, fn) {
 
 async function readTexts(ctx, deals, settings) {
   const textDeals = deals.filter((d) => TEXT_CHANNELS.includes(d.channel))
-  const since = textsSince(textDeals)
+  // A quiet deal's watch_through never moves, so on its own "oldest
+  // watch_through" would make this request grow by a day every day. Never ask
+  // further back than the last good read minus an overlap (the store lags the
+  // phone by up to an hour); a deal added with an older watch_through is the
+  // one case that reaches further, once.
+  const oldest = textsSince(textDeals)
+  const floor = settings.texts_ok_at && !textDeals.some((d) => Date.parse(d.created_at) > Date.parse(settings.texts_ok_at))
+    ? new Date(Date.parse(settings.texts_ok_at) - TEXTS_OVERLAP_MS).toISOString()
+    : null
+  const since = oldest && floor && floor > oldest ? floor : oldest
   if (!textDeals.length || !since) return new Map()
   ctx.stats.textsChecked = true
   const res = await fetchTexts({ fetch: ctx.deps.fetch, since, limit: 2000 })
@@ -117,7 +127,7 @@ async function readTexts(ctx, deals, settings) {
     await store.setSetting(patch)
     return new Map()
   }
-  if (settings.texts_failures || settings.texts_alerted) await store.setSetting({ texts_failures: 0, texts_alerted: false })
+  await store.setSetting({ texts_ok_at: ctx.nowIso, texts_failures: 0, texts_alerted: false })
   const byDeal = new Map()
   for (const d of textDeals) byDeal.set(d.id, res.rows.filter((r) => textRowMatches(r, d)).map(textRowToMessage))
   return byDeal

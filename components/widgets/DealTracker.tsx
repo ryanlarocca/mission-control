@@ -72,7 +72,7 @@ export function priceLine(d: Pick<Deal, "my_price" | "ask_price" | "price_note">
   const parts: string[] = []
   if (d.my_price != null) parts.push(`you ${money(d.my_price)}`)
   if (d.ask_price != null) parts.push(`ask ${money(d.ask_price)}`)
-  if (parts.length === 0 && d.price_note) return d.price_note
+  if (d.price_note) parts.push(d.price_note)
   return parts.join(" · ")
 }
 
@@ -117,7 +117,7 @@ export interface DealTrackerViewProps {
 
 function DealRow({ d, group, p }: { d: Deal; group: "your" | "their" | "paused"; p: DealTrackerViewProps }) {
   const c = chip(d, group)
-  const who = d.relationship_name || d.contact_name
+  const who = d.contact_name || d.relationship_name
   const prices = priceLine(d)
   const menuOpen = p.menuFor === d.id
   const last = d.last_msg_text

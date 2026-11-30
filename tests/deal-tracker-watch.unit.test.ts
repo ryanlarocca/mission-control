@@ -309,7 +309,7 @@ describe("nudge draft", () => {
 const replyText = (at: string, text: string, over: any = {}) => ({ at, number: "4085550101", name: null, from_me: false, text, group: null, source: "live", ...over })
 
 describe("watcher pass", () => {
-  it("a reply flips the deal and posts the reply card right away, with an alert subject", async () => {
+  it("a reply flips the deal and posts the reply card right away; a personal-cell deal records no alert subject", async () => {
     const h = harness({ deals: [deal({ relationship_id: REL })], texts: [replyText("2026-11-30T19:30:00.000Z", "Seller will take $1.1M"), replyText("2026-11-30T19:31:00.000Z", 'Liked “Would you take $1.05M?”')], settings: { batch_on: "2026-11-30" } })
     await runDealTracker(h.deps as any, {})
     const d = h.rows.get(ID1)!
@@ -318,7 +318,7 @@ describe("watcher pass", () => {
     expect(h.posts[0].text).toContain("— your move")
     expect(h.posts[0].rows).toHaveLength(1)
     expect(h.events.map((e) => e.kind)).toEqual(["inbound", "reply_card"])
-    expect(h.subjects[0]).toMatchObject({ message_id: 100, kind: "relationship", relationship_id: REL })
+    expect(h.subjects).toHaveLength(0)
     expect(h.fetchCalls[0]).toContain("since=2026-11-23T19%3A00%3A00.000Z")
     expect(h.fetchCalls[0]).toContain("limit=2000")
   })
