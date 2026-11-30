@@ -220,7 +220,7 @@ async function afterInbound(sb: SupabaseClient, rowId: string, row: Record<strin
   let optOut = false
   if (!carried.dnc && explicitOptOutPhrase(body)) {
     try {
-      const out = await markContactDnc(sb, rowId, { addedBy: "ai", heardAddress: (row.property_address as string | null) ?? body })
+      const out = await markContactDnc(sb, rowId, { addedBy: "ai", heardAddress: (row.property_address as string | null) ?? body, optOutText: body })
       optOut = out.ok !== false
     } catch (e) {
       console.warn(`[lead-email-sync] opt-out DNC failed for ${rowId}:`, e instanceof Error ? e.message : String(e))

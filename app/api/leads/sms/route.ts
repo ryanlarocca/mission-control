@@ -26,7 +26,7 @@ import { personPhoneFor } from "@/lib/leadPhones"
 import { describeContact, formatUsPhone, isOfficeLine, logInboundTextTouch, resolveOfficeCaller } from "@/lib/office-inbound"
 import { escapeTelegramHtml, handleInboundVendorText } from "@/lib/vendorMarketing"
 import { isKnownVendorPitch, screenVendorPitch, vendorPitchAlert, vendorPitchColumns, type VendorPitch } from "@/lib/vendorPitch"
-import { correctOptOutAddress, explicitOptOutPhrase, inheritContactDnc, isCourtesyReply, isTwilioStopKeyword, markContactDnc, optOutAddressLine } from "@/lib/dnc"
+import { correctOptOutAddress, explicitOptOutPhrase, inheritContactDnc, isCourtesyReply, isTwilioStopKeyword, markContactDnc, optOutAddressLine, optOutMailLines } from "@/lib/dnc"
 import { callerHistory, isKnownCaller, type CallerHistory } from "@/lib/jackie"
 import { contactAlertLines, type AlertContact } from "@/lib/contactAlert"
 
@@ -200,7 +200,7 @@ export async function POST(request: Request) {
           await alertWriteFailure("DNC timeline insert", from, source, insertErr)
         }
         const optId = (optRow?.id as string | undefined) ?? null
-        let addressLine: string | null = null
+        let mailLines: string | null = null
         if (optId) {
           try {
             const { resolveCampaignId } = await import("@/lib/campaigns")
@@ -209,9 +209,9 @@ export async function POST(request: Request) {
           } catch (e) {
             console.warn("[sms] campaign attribution failed:", e instanceof Error ? e.message : String(e))
           }
-          const out = await markContactDnc(sb, optId, { addedBy: "system", heardAddress: bodyText })
+          const out = await markContactDnc(sb, optId, { addedBy: "system", heardAddress: bodyText, optOutText: bodyText })
           if (!out.ok) await alertWriteFailure("DNC flag", from, source, out.error || "unknown")
-          addressLine = optOutAddressLine(out.record)
+          mailLines = optOutMailLines(out, " — texts blocked")
         }
 
         const dncName = await lookupLeadName(sb, from)
@@ -220,7 +220,7 @@ export async function POST(request: Request) {
         await sendTelegramAlert([
           `🚫 Lead DNC'd — <b>${source}</b> — ${dncWho}`,
           `"${esc}"`,
-          addressLine ? `🏠 Off the mailing list: ${addressLine}` : "⚠️ No mailed address matched — texts blocked, mail NOT blocked until we know the address",
+          mailLines ?? "⚠️ No mailed address matched — texts blocked, mail NOT blocked until we know the address",
         ].join("\n"), { about: { kind: "lead", leadId: optId, phone: from } })
         // Confirmation draft ("you're off my list") for Ryan's ✅ — except a
         // bare Twilio keyword (STOP/UNSUBSCRIBE…): Twilio already replied and

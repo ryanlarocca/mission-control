@@ -42,7 +42,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createClient } from "@supabase/supabase-js"
-import { normCity, normApn, parseFreeAddress, normStreetDir, ownerNameTokens, DIRECTIONALS } from "../lib/mailMatch.ts"
+import { normCity, normApn, parseFreeAddress, normStreetDir, ownerNameTokens, DIRECTIONALS } from "../lib/mailNorm.ts"
 import { parseCsv } from "../lib/csv.ts"
 
 const argv = process.argv.slice(2)

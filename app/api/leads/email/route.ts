@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { waitUntil } from "@vercel/functions"
 import { gmail_v1 } from "googleapis"
 import { triggerTelegramDraft } from "@/lib/reply/telegram"
-import { explicitOptOutPhrase, inheritContactDnc, markContactDnc, optOutAddressLine } from "@/lib/dnc"
+import { explicitOptOutPhrase, inheritContactDnc, markContactDnc, optOutMailLines } from "@/lib/dnc"
 
 // Pub/Sub push ack timeout is 10s by default; Gmail history.list + message.get
 // + Sonnet triage + Supabase insert can blow past Vercel's 10s default. Bump it.
@@ -1397,11 +1397,8 @@ async function draftOrOptOut(
 ): Promise<void> {
   const own = String(text ?? "").split(/\n\s*On [^\n]{0,200}wrote:|\n>|\n-{2,}\s*Original Message/i)[0]
   if (!suspicious && (triage?.is_dnc === true || explicitOptOutPhrase(own))) {
-    const out = await markContactDnc(sb, leadId, { addedBy: "ai", heardAddress: triage?.property_address ?? own })
-    const line = optOutAddressLine(out.record)
-    await sendTelegramAlert(
-      `🚫 Email opt-out — DNC'd\n${line ? `🏠 Off the mailing list: ${line}` : "⚠️ No mailed address matched — mail NOT blocked until we know the address"}`
-    )
+    const out = await markContactDnc(sb, leadId, { addedBy: "ai", heardAddress: triage?.property_address ?? own, optOutText: own })
+    await sendTelegramAlert(`🚫 Email opt-out — DNC'd\n${optOutMailLines(out)}`)
     await triggerTelegramDraft(leadId)
     return
   }

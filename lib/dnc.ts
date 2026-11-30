@@ -16,7 +16,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { isAnonymousCaller } from "./anonymous"
 import { isSuppressed, normalizeSuppressionEmail, normalizeSuppressionPhone, type SuppressionChannel } from "./suppression"
 import {
-  autoLinkMailRecord, linkMailRecordToCluster, mailSearchCampaignId, normStreet, parseFreeAddress, releaseHeldMailMatch,
+  autoLinkMailRecord, linkMailRecordToCluster, mailSearchCampaignId, normStreet, normText, parseFreeAddress, releaseHeldMailMatch,
   MAIL_RECORD_LITE_COLUMNS, type HeldMailMatch, type CampaignScopeLite, type MailRecordLite,
 } from "./mailMatch"
 
@@ -310,6 +310,105 @@ function streetNamesAgree(heard: string, rec: string): boolean {
   return d[heard.length][rec.length] <= 2
 }
 
+// ─── every mailed record the opt-out names, on any list (2026-11-30) ────────
+// "Please remove PO Box 24159 (Harry & Elisabeth Thomas) and PO Box 24399
+// (Delawarde Trust)": the strict + loose matches above only read a street
+// address and only search the line's own list, and a contact is one record.
+// This reads PO boxes and street addresses out of the sender's own words and
+// finds them on EVERY list, by mailing address as well as house address. A
+// hit is used only when it is one owner (one mailing address); a number that
+// lands on different people in different towns is skipped unless their town
+// or zip is in the message — never a guess between two.
+
+const PO_BOX_IN_TEXT = /\b(?:P\.?\s*O\.?\s*BOX|POST\s+OFFICE\s+BOX|BOX)\s*#?\s*(\d{2,7})\b/gi
+const STREET_SUFFIX_RE = /^(.*?\b(?:st|street|ave|avenue|dr|drive|rd|road|blvd|ct|court|ln|lane|pl|place|way|cir|circle|ter|terrace|pkwy|hwy))\b\.?/i
+
+/** PO box numbers in free text: "PO Box 24159 and P.O. Box 24399" → ["24159", "24399"]. Bare "box 5" is ignored. */
+export function poBoxesInText(text: string | null | undefined): string[] {
+  const out = new Set<string>()
+  const re = new RegExp(PO_BOX_IN_TEXT.source, "gi")
+  let m: RegExpExecArray | null
+  while ((m = re.exec(String(text ?? "")))) {
+    const bare = !/^(?:P|POST)/i.test(m[0].trim())
+    if (bare && m[1].length < 3) continue
+    out.add(m[1])
+  }
+  return Array.from(out)
+}
+
+/** Every street address (number + name + street suffix) in free text, normalized. */
+export function streetsInText(text: string | null | undefined): string[] {
+  const out = new Set<string>()
+  for (const line of String(text ?? "").split("\n")) {
+    const re = new RegExp(STREET_IN_TEXT.source, "g")
+    let m: RegExpExecArray | null
+    while ((m = re.exec(line))) {
+      const suffix = STREET_SUFFIX_RE.exec(m[0].trim())
+      if (!suffix) continue
+      const st = normStreet(suffix[1])
+      if (/^\d+[A-Z]?\s+\S/.test(st)) out.add(st)
+    }
+  }
+  return Array.from(out)
+}
+
+type NamedRow = OptOutRecord & { campaign_id: string | null }
+
+/** Keep a group of hits only when it is one owner, or the message names the town / zip. */
+function oneOwner(rows: NamedRow[], text: string): NamedRow[] {
+  const key = (r: NamedRow) => `${normStreet(r.mail_address)}|${String(r.mail_zip ?? "").slice(0, 5) || normText(r.mail_city)}`
+  if (new Set(rows.map(key)).size <= 1) return rows
+  const t = normText(text)
+  const named = rows.filter(r =>
+    (r.mail_zip && t.includes(String(r.mail_zip).slice(0, 5))) ||
+    (r.site_zip && t.includes(String(r.site_zip).slice(0, 5))) ||
+    (r.mail_city && t.includes(normText(r.mail_city))) ||
+    (r.site_city && t.includes(normText(r.site_city)))
+  )
+  return new Set(named.map(key)).size === 1 ? named : []
+}
+
+/**
+ * Mailed records named in an opt-out's own words, across every list. One per
+ * property (the same house mailed on two lists counts once). Read-only.
+ */
+export async function findOptOutRecordsInText(sb: SupabaseClient, text: string | null | undefined): Promise<OptOutRecord[]> {
+  const t = String(text ?? "")
+  if (!t.trim()) return []
+  const cols = `${RECORD_COLS}, campaign_id`
+  const found: NamedRow[] = []
+
+  for (const box of poBoxesInText(t)) {
+    const { data } = await sb.from("mail_records").select(cols).ilike("mail_address", `%box%${box}%`).limit(100)
+    const exact = new RegExp(`\\bBOX\\s*#?\\s*${box}\\b`)
+    found.push(...oneOwner(((data ?? []) as unknown as NamedRow[]).filter(r => exact.test(normText(r.mail_address))), t))
+  }
+
+  for (const street of streetsInText(t)) {
+    const num = street.split(" ")[0]
+    const [{ data: site }, { data: mail }] = await Promise.all([
+      sb.from("mail_records").select(cols).eq("site_street_norm", street).limit(100),
+      sb.from("mail_records").select(cols).ilike("mail_address", `${num} %`).limit(300),
+    ])
+    const rows = [
+      ...((site ?? []) as unknown as NamedRow[]),
+      ...((mail ?? []) as unknown as NamedRow[]).filter(r => normStreet(r.mail_address) === street),
+    ]
+    found.push(...oneOwner(rows, t))
+  }
+
+  const seen = new Set<string>()
+  const out: OptOutRecord[] = []
+  for (const r of found) {
+    const k = r.parcel_number ? `apn:${normText(r.parcel_number)}` : `site:${normStreet(r.site_address)}|${normText(r.site_city)}`
+    if (seen.has(k)) continue
+    seen.add(k)
+    const { campaign_id: _c, ...rec } = r
+    out.push(rec)
+  }
+  return out
+}
+
 export interface OptOutRecord {
   id: string
   site_address: string | null
@@ -422,6 +521,10 @@ export interface MarkDncResult {
   record: OptOutRecord | null
   /** What they wrote / what triage heard, when no record matched. */
   heardAddress: string | null
+  /** Every mailed record now off the list for this opt-out (record first, then others their message named). */
+  records: OptOutRecord[]
+  /** PO boxes / streets read from their message, for the alert when nothing matched. */
+  heardInText: string[]
 }
 
 /**
@@ -433,14 +536,20 @@ export interface MarkDncResult {
 export async function markContactDnc(
   sb: SupabaseClient,
   leadId: string,
-  opts: { addedBy: "ai" | "ryan" | "system"; heardAddress?: string | null; reason?: string }
+  opts: {
+    addedBy: "ai" | "ryan" | "system"
+    heardAddress?: string | null
+    reason?: string
+    /** Their own words (email body without the quoted thread, text body). Every PO box / street in it is looked up on every list. */
+    optOutText?: string | null
+  }
 ): Promise<MarkDncResult> {
   const { data: lead } = await sb
     .from("leads")
     .select("id, caller_phone, email, gmail_thread_id, name, property_address, campaign_id, mail_record_id")
     .eq("id", leadId)
     .maybeSingle<LeadIdentity>()
-  if (!lead) return { ok: false, error: "lead not found", record: null, heardAddress: null }
+  if (!lead) return { ok: false, error: "lead not found", record: null, heardAddress: null, records: [], heardInText: [] }
   const heard = extractStreetAddress(opts.heardAddress) ?? lead.property_address ?? null
 
   let record: OptOutRecord | null = null
@@ -450,6 +559,22 @@ export async function markContactDnc(
     console.warn("[dnc] address match failed:", e instanceof Error ? e.message : String(e))
   }
 
+  // Everything their message names, on any list — PO boxes, mailing
+  // addresses, a second owner in the same email (2026-11-30).
+  const words = opts.optOutText ?? opts.heardAddress ?? null
+  const heardInText = [...poBoxesInText(words).map(b => `PO Box ${b}`), ...streetsInText(words)]
+  let named: OptOutRecord[] = []
+  try {
+    named = await findOptOutRecordsInText(sb, words)
+  } catch (e) {
+    console.warn("[dnc] named-address search failed:", e instanceof Error ? e.message : String(e))
+  }
+  const sameProperty = (a: OptOutRecord, b: OptOutRecord) =>
+    a.id === b.id || (!!a.parcel_number && normText(a.parcel_number) === normText(b.parcel_number))
+  const placedByNamed = !record && named.length > 0
+  if (!record && named.length) record = named[0]
+  const records = record ? [record, ...named.filter(n => !sameProperty(n, record as OptOutRecord))] : []
+
   const { data: rows, error } = await sb
     .from("leads")
     .update({ is_dnc: true, status: "dead", recommended_followup_date: null })
@@ -458,7 +583,7 @@ export async function markContactDnc(
   if (error) {
     const { sendTelegramAlert } = await import("./leads")
     await sendTelegramAlert(`⚠️ DNC flag NOT saved — lead ${leadId} (${lead.caller_phone ?? lead.email ?? "no contact"}): ${error.message}`).catch(() => {})
-    return { ok: false, error: error.message, record, heardAddress: heard }
+    return { ok: false, error: error.message, record, heardAddress: heard, records, heardInText }
   }
   const ids = (rows ?? []).map(r => r.id as string)
   if (!ids.includes(leadId)) ids.push(leadId)
@@ -477,13 +602,34 @@ export async function markContactDnc(
     await sb.from("dnc_list").update(dncListFields(record, heard, lead.name)).eq("id", existing[0].id)
   }
 
+  // The other properties their message named: one dnc_list row each (the
+  // trigger copies it to `suppression`, which the mail scrub reads).
+  for (const extra of records.slice(1)) {
+    if (extra.parcel_number) {
+      const { data: has } = await sb.from("dnc_list").select("id").eq("parcel_number", extra.parcel_number).limit(1)
+      if (has && has.length) continue
+    }
+    const { error: xErr } = await sb.from("dnc_list").insert({
+      ...dncListFields(extra, null, null),
+      source_lead_id: leadId,
+      reason: opts.reason ?? "requested",
+      added_by: opts.addedBy,
+    })
+    if (xErr) console.warn(`[dnc] dnc_list insert (named property) failed for ${leadId}: ${xErr.message}`)
+  }
+  // Placed only from their words (no link on the card): show the house on the card.
+  if (placedByNamed && record && !lead.property_address) {
+    const line = optOutAddressLine(record)
+    if (line) await sb.from("leads").update({ property_address: line }).or(clusterOr(lead))
+  }
+
   try {
     const { haltOutreachForCluster } = await import("./leads")
     await haltOutreachForCluster(sb, { id: leadId, caller_phone: lead.caller_phone, email: lead.email, is_dnc: true })
   } catch (e) {
     console.warn(`[dnc] halt-outreach sweep failed for ${leadId}:`, e instanceof Error ? e.message : String(e))
   }
-  return { ok: true, record, heardAddress: heard }
+  return { ok: true, record, heardAddress: heard, records, heardInText }
 }
 
 /**
@@ -525,6 +671,25 @@ export async function correctOptOutAddress(sb: SupabaseClient, leadId: string, t
 export function optOutAddressLine(rec: Pick<OptOutRecord, "site_address" | "site_city"> | null): string | null {
   if (!rec?.site_address) return null
   return [rec.site_address, rec.site_city].filter(Boolean).join(", ")
+}
+
+/**
+ * Telegram lines for an opt-out: every property now off the mailing list, or
+ * what their message named when nothing matched. HTML-escaped ("Harry &
+ * Elisabeth" would break parse_mode HTML).
+ */
+export function optOutMailLines(out: Pick<MarkDncResult, "records" | "heardInText">, blockedNote = ""): string {
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  const lines = (out.records ?? [])
+    .map(r => {
+      const line = optOutAddressLine(r)
+      return line ? esc(r.owner_name ? `${line} (${r.owner_name})` : line) : null
+    })
+    .filter((l): l is string => !!l)
+  if (lines.length === 1) return `🏠 Off the mailing list: ${lines[0]}`
+  if (lines.length > 1) return [`🏠 Off the mailing list (${lines.length} properties):`, ...lines.map(l => `• ${l}`)].join("\n")
+  const heard = out.heardInText?.length ? `\nThey wrote: ${esc(out.heardInText.join(" · "))}, not found on any list.` : ""
+  return `⚠️ No mailed address matched${blockedNote} — mail NOT blocked until we know the address.${heard}\nFix it with “Link mailed record” on the card.`
 }
 
 /** True when the Reply Planner draft is the opt-out confirmation (moment hard_no_optout). */

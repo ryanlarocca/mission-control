@@ -15,7 +15,7 @@
 // Upsert key (campaign_id, record_id) — re-running is safe.
 import fs from "node:fs"
 import { createClient } from "@supabase/supabase-js"
-import { normStreet, normCity, normSurname, normName } from "../lib/mailMatch.ts"
+import { normStreet, normCity, normSurname, normName } from "../lib/mailNorm.ts"
 import { parseCsv } from "../lib/csv.ts"
 
 const arg = (k) => { const i = process.argv.indexOf(k); return i > -1 ? process.argv[i + 1] : null }
