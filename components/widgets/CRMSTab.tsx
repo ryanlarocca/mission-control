@@ -17,6 +17,7 @@ import { useRelationshipCall, CallButton, CallStatusLine } from "./RelationshipC
 import { CardLineButton } from "./RelationshipCardLine"
 import { PinButton } from "./RelationshipPin"
 import { CleanupMode } from "./CleanupMode"
+import { DealTracker } from "./DealTracker"
 import { ReplyPlanner } from "./ReplyPlanner"
 import { requestDraft, requestCoach, type Plan, type CoachTurn } from "@/lib/reply-client"
 
@@ -1396,6 +1397,8 @@ function CRMSTabInner() {
 
   return (
     <div className="space-y-3">
+
+      <DealTracker onOpenPerson={(id) => { void ensureAllContacts(); setDetailId(id) }} />
 
       {/* Pinned (2026-11-18) — people with a lead for Ryan. Every day, above
           the queue, until he unpins them. Tap a name to open the card. */}

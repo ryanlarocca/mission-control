@@ -11,6 +11,8 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve(__dirname, ".") },
   },
+  // tsconfig has jsx:preserve (Next compiles it); vitest needs it compiled to render .tsx in tests.
+  oxc: { jsx: { runtime: "automatic" } },
   test: {
     include: ["tests/**/*.unit.test.ts"],
     environment: "node",
