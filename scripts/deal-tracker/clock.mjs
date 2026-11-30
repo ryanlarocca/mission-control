@@ -129,7 +129,8 @@ export function owedDue(deal, today) {
 
 // ------------------------------------------------------------------ messages
 
-const TAPBACK_RE = /^(Liked|Loved|Disliked|Laughed at|Emphasized|Questioned|Reacted\s.+?\sto)\s+[“"].*[”"]\s*$/s
+// The feed uses curly quotes and may cut the quoted text off: match the verb + an opening quote.
+const TAPBACK_RE = /^(Liked|Loved|Disliked|Laughed at|Emphasized|Questioned|Reacted\s.+?\sto)\s+[“"]/
 
 /** Blank texts and tapback rows ("Liked “…”") never move a deal. */
 export function isNoise(text) {
@@ -137,6 +138,27 @@ export function isNoise(text) {
   if (!t) return true
   if (/^￼+$/.test(t)) return true // attachment placeholder only
   return TAPBACK_RE.test(t)
+}
+
+/** Words and phrases that only acknowledge (lowercase, no punctuation). */
+export const ACK_WORDS = [
+  "ok", "okay", "k", "kk", "will do", "got it", "sounds good", "thanks", "thank you", "thx", "ty", "perfect", "great", "cool",
+  "yes", "yep", "yup", "sure", "no problem", "np", "you too", "talk soon", "appreciate it", "much appreciated", "awesome", "nice", "noted",
+  "roger", "will let you know", "you bet", "for sure", "of course", "thanks again", "all good", "good", "alright", "all right",
+]
+const ACK_RE = new RegExp(`^(?:(?:${[...ACK_WORDS].sort((a, b) => b.length - a.length).map((w) => w.replace(/\s+/g, "\\s+")).join("|")})\\s*)+$`)
+
+/**
+ * A short acknowledgement from them ("Will do.", "Thank you 🙏", "👍") — not a real reply.
+ * ≤ 4 words after stripping emoji/punctuation, no digit, no "?", only ACK_WORDS. A bare "No" is an answer.
+ */
+export function isAck(text) {
+  const t = String(text ?? "").trim()
+  if (!t || /\d/.test(t) || t.includes("?")) return false
+  const words = t.toLowerCase().replace(/[’']/g, "").replace(/[^\p{L}\s]/gu, " ").replace(/\s+/g, " ").trim()
+  if (!words) return true // emoji / punctuation only (👍, 🙏)
+  if (words.split(" ").length > 4) return false
+  return ACK_RE.test(words)
 }
 
 /**
@@ -164,7 +186,10 @@ export function applyMessages(deal, messages) {
     if (isNoise(m.text)) continue
     if (["passed", "dead", "contract"].includes(cur.state)) continue
     const text = String(m.text).trim()
-    if (m.from === "them") {
+    if (m.from === "them" && isAck(text)) {
+      // Acknowledgement: recorded, but the deal stays where it is and no card posts.
+      events.push({ kind: "inbound", detail: { at: m.at, text: text.slice(0, 500), source: m.source ?? null, ack: true } })
+    } else if (m.from === "them") {
       if (cur.state === "your_move") {
         // Still their message waiting on him: keep the original clock, show the new one on a fresh card.
         set({ reply_card_at: null, owed_reminded_on: null })

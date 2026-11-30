@@ -8,7 +8,7 @@ import * as sourcesMod from "../scripts/deal-tracker/sources.mjs"
 import * as watchMod from "../scripts/deal-tracker/watch.mjs"
 
 // The .mjs modules carry no types; JS inference from default parameters is too narrow for fakes.
-const { addDays, advanceNudge, applyMessages, batchDue, daysQuiet, enterTheirMove, enterYourMove, isNoise, isQuietHours, owedDue, pacificDate, unpausePatch } = clockMod as any
+const { ACK_WORDS, isAck, addDays, advanceNudge, applyMessages, batchDue, daysQuiet, enterTheirMove, enterYourMove, isNoise, isQuietHours, owedDue, pacificDate, unpausePatch } = clockMod as any
 const { alertSubjectRow, batchHeader, buttonsFor, money, nudgeCardText, owedCardText, replyCardText } = cardsMod as any
 const { draftAcceptable, draftNudge, fallbackDraft } = draftMod as any
 const { fetchTexts, ourMailboxes, textRowMatches, textsSince, threadToMessages, touchesToMessages } = sourcesMod as any
@@ -164,6 +164,34 @@ describe("messages", () => {
   })
 })
 
+describe("tapbacks from the feed and acknowledgements", () => {
+  it("curly-quote tapbacks from either side, cut-off quotes, bare attachments", () => {
+    expect(isNoise("Liked “Will give you updates as I get them - Thanks ”")).toBe(true)
+    expect(isNoise("Disliked “cut off")).toBe(true)
+    expect(isNoise('Questioned "x"')).toBe(true)
+    expect(isNoise("\uFFFC")).toBe(true)
+    expect(isNoise(" \uFFFC ")).toBe(true)
+    const r = applyMessages(deal(), [
+      { at: "2026-11-29T18:00:00Z", from: "ryan", text: "Liked “Will give you updates as I get them - Thanks ”" },
+      { at: "2026-11-29T18:01:00Z", from: "them", text: "Loved “Would you take $1.05M?”" },
+    ])
+    expect(r.events).toEqual([])
+    expect(r.patch).toEqual({ watch_through: "2026-11-29T18:01:00.000Z" })
+  })
+  it("isAck", () => {
+    expect(ACK_WORDS.length).toBeGreaterThan(10)
+    for (const t of ["Will do.", "Got it", "Thank you 🙏", "Ok", "👍", "Sounds good, thanks!"]) expect([t, isAck(t)]).toEqual([t, true])
+    for (const t of ["Let's talk after I get those reports", "725k?", "No", "Ok?", "Ok 5pm", "ok will send the OM tomorrow"]) expect([t, isAck(t)]).toEqual([t, false])
+  })
+  it("an acknowledgement from them is logged but does not flip the deal", () => {
+    const d = deal()
+    const r = applyMessages(d, [{ at: "2026-11-29T18:00:00Z", from: "them", text: "Will do." }])
+    expect(r.patch).toEqual({ last_msg_at: "2026-11-29T18:00:00.000Z", last_msg_from: "them", last_msg_text: "Will do.", watch_through: "2026-11-29T18:00:00.000Z" })
+    expect(r.events).toEqual([{ kind: "inbound", detail: { at: "2026-11-29T18:00:00.000Z", text: "Will do.", source: null, ack: true } }])
+    expect(applyMessages(d, [{ at: "2026-11-29T18:00:00Z", from: "them", text: "No" }]).patch.state).toBe("your_move")
+  })
+})
+
 describe("matching thread rows to deals", () => {
   const cell = deal({ channel: "cell", contact_phone: "+1 (408) 555-0101" })
   const group = deal({ id: ID2, channel: "cell_group", chat_key: "ff45abc", contact_phone: "+14085550101" })
@@ -293,6 +321,14 @@ describe("watcher pass", () => {
     expect(h.subjects[0]).toMatchObject({ message_id: 100, kind: "relationship", relationship_id: REL })
     expect(h.fetchCalls[0]).toContain("since=2026-11-23T19%3A00%3A00.000Z")
     expect(h.fetchCalls[0]).toContain("limit=2000")
+  })
+
+  it("an acknowledgement in the feed posts no card and keeps their move", async () => {
+    const h = harness({ deals: [deal()], texts: [replyText("2026-11-30T19:30:00.000Z", "Thank you 🙏")], settings: { batch_on: "2026-11-30" } })
+    await runDealTracker(h.deps as any, {})
+    expect(h.rows.get(ID1)).toMatchObject({ state: "their_move", clock_at: "2026-11-23T19:00:00.000Z", nudge_stage: 0, next_nudge_on: "2026-11-26", last_msg_from: "them", watch_through: "2026-11-30T19:30:00.000Z" })
+    expect(h.posts).toHaveLength(0)
+    expect(h.events).toEqual([{ deal_id: ID1, kind: "inbound", actor: "system", detail: expect.objectContaining({ ack: true }) }])
   })
 
   it("his own group message resets the clock (their move again)", async () => {
