@@ -73,10 +73,10 @@ describe("test-line scripts", () => {
     expect(callerIdNoteV2("+14085550142")).toContain("Don't ask them for a number")
   })
 
-  it("v4 is live on every line, assembled with its own notes; v1 stays as the rollback", () => {
-    expect(JACKIE_LIVE_SCRIPT).toBe("v4")
+  it("v5 is live on every line, assembled with its own notes; v1 stays as the rollback", () => {
+    expect(JACKIE_LIVE_SCRIPT).toBe("v5")
     const live = jackieScriptSetup(JACKIE_LIVE_SCRIPT, "+14085550142", new Date("2026-11-25T20:00:00Z"))
-    expect(live.instructions.startsWith(JACKIE_V4_INSTRUCTIONS)).toBe(true)
+    expect(live.instructions.startsWith(JACKIE_V5_INSTRUCTIONS)).toBe(true)
     expect(live.instructions).toContain("CALLER ID\nThe caller is calling from (408) 555-0142")
     expect(live.instructions).toContain("Ryan will call them today or tomorrow")
     expect(live.instructions).not.toContain("within one business day.")

@@ -16,7 +16,9 @@ export const VOICE_TEST_NUMBER = "+14083372785"
 export const VOICE_TEST_MODEL = "gpt-live-1.1" // 11-25: Ryan picked 1.1 in the bake-off ("crisper, less robotic")
 export const VOICE_TEST_VOICE = "marin"
 
-// Which script Jackie runs on every line. v4 since 2026-11-25 (Ryan: "I like
+// Which script Jackie runs on every line. v5 since 2026-11-30 (v4 + the
+// property ask tightened, after two real calls with no address; Ryan: "Script
+// sounds better let's make it live"). Roll back to "v4" first. v4 since 2026-11-25 (Ryan: "I like
 // the new Jackie. Let's go ahead and use this one."): guidance for the
 // conversation, exact instructions for the mechanics. Text in
 // lib/jackieScriptV2.ts (base) + lib/jackieScriptV3.ts (buildJackieV4);
@@ -26,7 +28,7 @@ export const VOICE_TEST_VOICE = "marin"
 // four-script round by ear, two blind rounds, then scripts/jackie-scorecard.ts
 // (v1 vs v4, 30 rehearsal calls each) and Ryan's own calls.
 export type JackieScript = "v1" | "v2" | "v3" | "v4" | "v5"
-export const JACKIE_LIVE_SCRIPT: JackieScript = "v4"
+export const JACKIE_LIVE_SCRIPT: JackieScript = "v5"
 
 // Test-line keypad menu for comparing scripts or models by ear: list options
 // here and the test line opens with "Press 1 for …". Empty = no menu, the
