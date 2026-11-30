@@ -259,6 +259,21 @@ export function FollowUpsTab() {
   // Which call card has its "Done" interval picker open (clusterKey).
   const [intervalOpenFor, setIntervalOpenFor] = useState<string | null>(null)
   const [leadOverlay, setLeadOverlay] = useState<string | null>(null)
+  // Open a lead's card. On a phone the boxed overlay (an iframe) scrolls
+  // badly and the bottom of the card — Property details, a seller's second
+  // house — was out of reach (Ryan 2026-11-30, Richard F. / Vernice Ave).
+  // So on a phone, go to the full Leads page instead; the back button comes
+  // back here. The current entry is marked ?view=followups first so "back"
+  // lands on Follow Ups, not the Leads list. Computers keep the overlay.
+  const openLead = useCallback((key: string | null) => {
+    if (!key) return
+    if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+      window.history.replaceState(window.history.state, "", "/leads?view=followups")
+      window.location.assign(`/leads?phone=${encodeURIComponent(key)}`)
+      return
+    }
+    setLeadOverlay(key)
+  }, [])
   const [sentPopout, setSentPopout] = useState<DripCard | null>(null)
   // Manual-outreach compose popup — Email or Text a contact your way.
   const [composeFor, setComposeFor] = useState<{ row: ContactRow; channel: "email" | "text" } | null>(null)
@@ -971,7 +986,7 @@ export function FollowUpsTab() {
   const cardProps = {
     actingOn, editing, intervalOpenFor, onCall,
     onEndCall: endCall,
-    onOpenLead: (row: ContactRow) => { const k = leadOverlayKey(row); if (k) setLeadOverlay(k) },
+    onOpenLead: (row: ContactRow) => openLead(leadOverlayKey(row)),
     onSendDrip: sendDrip,
     onRegenerateDrip: regenerateDrip,
     onRedraftDrip: redraftDrip,
@@ -1126,7 +1141,7 @@ export function FollowUpsTab() {
                 key={card.id} card={card} acting={actingOn === card.id}
                 onRetry={() => void retryFailed(card.id)}
                 onDismiss={() => void dismissFailed(card.id)}
-                onOpenLead={() => { const k = dripOverlayKey(card); if (k) setLeadOverlay(k) }}
+                onOpenLead={() => openLead(dripOverlayKey(card))}
               />
             ))}
           </div>
@@ -1154,7 +1169,7 @@ export function FollowUpsTab() {
           channel={composeFor.channel}
           onClose={() => setComposeFor(null)}
           onSent={(msg) => { setComposeFor(null); showToast(msg); void fetchData(true) }}
-          onOpenLead={() => { const k = leadOverlayKey(composeFor.row); if (k) setLeadOverlay(k) }}
+          onOpenLead={() => openLead(leadOverlayKey(composeFor.row))}
         />
       )}
     </div>

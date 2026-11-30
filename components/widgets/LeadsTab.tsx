@@ -2559,6 +2559,18 @@ function LeadCard(p: LeadCardProps) {
       setMailSaving(false)
     }
   }
+  // Every other house the seller talked about (Property details beyond the
+  // main address) — shown on the 🏠 line so a second house isn't buried at
+  // the bottom of the card (Ryan 2026-11-30: Richard F.'s Vernice Ave home).
+  // Tapping one scrolls to its Property details entry.
+  const otherHouses = group.propertyDetails
+    .map((d, idx) => ({ idx, label: d.label?.trim() || "" }))
+    .filter(h => h.label && !sameHouse(h.label, group.propertyAddress))
+  const propertyBlockRef = useRef<HTMLDivElement>(null)
+  const jumpToHouse = (idx: number) => {
+    const el = propertyBlockRef.current?.querySelector(`[data-prop-idx="${idx}"]`)
+    if (el) (el as HTMLElement).scrollIntoView({ behavior: "smooth", block: "center" })
+  }
   // Picker prefill: street portion of the property address, else the
   // lead's surname — both are what mail_records searches on.
   const mailPickerQuery = (() => {
@@ -2868,6 +2880,17 @@ function LeadCard(p: LeadCardProps) {
               icon="🏠"
               onSave={(v) => p.onPatchField("property_address", v)}
             />
+            {otherHouses.map(h => (
+              <button
+                key={h.idx}
+                type="button"
+                onClick={() => jumpToHouse(h.idx)}
+                title="Also talked about this house — tap for its details"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 text-zinc-300 hover:border-zinc-500 hover:text-zinc-100 touch-manipulation"
+              >
+                <span className="text-zinc-500">also</span> {h.label.split(",")[0].trim()}
+              </button>
+            ))}
           </div>
           {group.listing && (
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
@@ -3016,10 +3039,12 @@ function LeadCard(p: LeadCardProps) {
             refreshingMessages={p.refreshingMessages}
           />
 
-          <PropertyBlock
-            details={group.propertyDetails}
-            onSave={p.onSaveProperties}
-          />
+          <div ref={propertyBlockRef}>
+            <PropertyBlock
+              details={group.propertyDetails}
+              onSave={p.onSaveProperties}
+            />
+          </div>
 
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -4016,6 +4041,19 @@ function emptyProperty(): PropertyDetail {
 // (PATCH /api/leads replaces property_details). Adding a property is LOCAL only
 // until a field is filled — an entirely-empty property is stripped server-side,
 // so persisting it on add would make the new form vanish on the next refetch.
+// Same house? Compare house number + first street word ("1555 Stanhope Ct"
+// vs "1555 Stanhope Court, San Jose" → same); without a number, compare the
+// street part as written.
+function sameHouse(a: string, b: string | null): boolean {
+  if (!b) return false
+  const key = (x: string) => {
+    const street = x.split(",")[0].trim().toLowerCase().replace(/[.#]/g, "")
+    const m = street.match(/^(\d+[a-z]?)\s+(\S+)/)
+    return m ? `${m[1]} ${m[2]}` : street
+  }
+  return key(a) === key(b)
+}
+
 function PropertyBlock({
   details,
   onSave,
@@ -4072,7 +4110,7 @@ function PropertyBlock({
             const heading = prop.label || prop.property_type || `Property ${idx + 1}`
             const filled = PROPERTY_FIELD_DEFS.filter((d) => d.key !== "label" && prop[d.key])
             return (
-              <div key={idx} className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2">
+              <div key={idx} data-prop-idx={idx} className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2 scroll-mt-4">
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-sm leading-5">🏘️</span>
                   <span className="text-sm font-medium text-zinc-200 truncate">{heading}</span>
