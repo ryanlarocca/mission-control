@@ -57,6 +57,8 @@ import { OFFER_CB_PREFIX, applyOfferText, getOfferDraft, handleOfferCallback, is
 import { cycleRegistryOn, parseOwnCommand, runOwnCommand, type OwnCommand } from "@/lib/cycleRegistry"
 import { startLeadCall } from "@/lib/leadCall"
 import { LEAD_CALL_CB_PREFIX } from "@/lib/websiteLead"
+import { DEAL_CB_PREFIX } from "@/lib/dealTracker"
+import { handleDealCallback, handleDealDraftReply } from "@/lib/dealTrackerTelegram"
 
 // Dedicated campaign-bot webhook — the ZERO-TOKEN action path (2026-07-23,
 // Ryan: "get the thinking time down... maybe even no tokens"). The campaign
@@ -597,6 +599,14 @@ export async function POST(request: Request) {
   if (cb?.data) {
     const chatId = cb.message?.chat?.id
     if (allowedChat && String(chatId) !== String(allowedChat)) return NextResponse.json({ ok: true })
+    // Deal tracker cards (briefs/BRIEF_deal-tracker-build_2026-11-30.md):
+    // ✅ Send nudge · Pause 30 days · Pass · I'll call. A send can take ~35 s
+    // (the Mac mini's iMessage → SMS fallback), so the work runs in waitUntil;
+    // handleDealCallback answers the tap first.
+    if (cb.data.startsWith(DEAL_CB_PREFIX)) {
+      waitUntil(handleDealCallback(cb).catch((e) => console.error("[campaign-tg] deal callback failed:", e instanceof Error ? e.message : String(e))))
+      return NextResponse.json({ ok: true })
+    }
     // Offer bot (briefs/OFFER_BOT.md): ✅ Generate / ✏️ Edit / ❌ Cancel on
     // the review card. Generation (template → fill → PDF to Ryan → Drive)
     // runs in waitUntil; any failure comes back as a ⚠️ message.
@@ -991,6 +1001,14 @@ export async function POST(request: Request) {
       })
     }
     waitUntil(runMini(chatId, verb, msg.message_id))
+    return NextResponse.json({ ok: true })
+  }
+
+  // ---- Deal tracker: a typed reply to a nudge card = the new nudge wording ----
+  // Matched by message id (the deal's latest card), so a reply to any other
+  // alert is untouched. Above every send path: the wording must never go out
+  // as a text from the generic reply handling.
+  if (typeof msg.reply_to_message?.message_id === "number" && (await handleDealDraftReply(msg))) {
     return NextResponse.json({ ok: true })
   }
 
