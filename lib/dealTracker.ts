@@ -333,6 +333,22 @@ export function nudgeCardText(deal: CardDeal, opts: NudgeCardOpts = {}): string 
   const day = opts.day ?? daysQuiet(deal.clock_at, now)
   const addr = escHtml(clip(deal.address, 120))
   const who = escHtml(clip(deal.contact_name, 80))
+  if (deal.state === "your_move") {
+    // His reply to their message, drafted after ✍️ (same card shape, same ✅).
+    const lines: string[] = [`💬 <b>${addr}</b> · ${who} — your move`]
+    if (deal.last_msg_at) {
+      const text = clip(deal.last_msg_text, 600)
+      lines.push(escHtml(`${fmtDate(deal.last_msg_at)}${text ? `: "${text}"` : ""}`))
+    }
+    const price = priceLine(deal)
+    if (price) lines.push(escHtml(price))
+    lines.push(escHtml(`Your reply (${nudgeRouteLabel(deal)})${opts.fallback ? " — the drafter failed, write it yourself" : ""}:`))
+    const fixed = lines.join("\n").length + 60
+    const draft = clip(deal.nudge_draft, Math.max(200, CARD_MAX - fixed))
+    lines.push(`<i>${escHtml(draft || "(no draft yet — reply to this card with the wording)")}</i>`)
+    lines.push("Reply to this card to change the wording.")
+    return lines.join("\n")
+  }
   const title = opts.backFromPause
     ? `Back from pause — ${addr}`
     : opts.last
@@ -386,42 +402,52 @@ export function owedCardText(
 // ─── Buttons ───────────────────────────────────────────────────────────────
 
 export const DEAL_CB_PREFIX = "dt:"
-export type DealCbAction = "s" | "p" | "x" | "c"
+export type DealCbAction = "s" | "p" | "x" | "c" | "r"
 
 export interface InlineButton {
   text: string
   callback_data: string
 }
 
-/** Inline keyboard for a card. Row 1 ✅ Send nudge on nudge cards; row 2 Pause · Pass · I'll call. */
-export function buttonsFor(kind: CardKind, id: string, opts: { withoutCall?: boolean } = {}): InlineButton[][] {
+/** "✍️ Draft a text" / "✍️ Draft an email" — the your-move button that writes his reply for approval. */
+export function draftButtonLabel(channel: DealChannel | null | undefined): string {
+  return channel === "email" ? "✍️ Draft an email" : "✍️ Draft a text"
+}
+
+/**
+ * Inline keyboard for a card. Row 1: ✅ Send on a card that shows a draft
+ * (nudge, or a your-move card after ✍️), else ✍️ Draft on your-move cards.
+ * Row 2: Pause · Pass · 📞 Call.
+ */
+export function buttonsFor(kind: CardKind, id: string, opts: { withoutCall?: boolean; channel?: DealChannel | null; replyDraft?: boolean } = {}): InlineButton[][] {
   const rows: InlineButton[][] = []
-  if (kind === "nudge") rows.push([{ text: "✅ Send nudge", callback_data: `${DEAL_CB_PREFIX}s:${id}` }])
+  if (kind === "nudge") rows.push([{ text: opts.replyDraft ? "✅ Send" : "✅ Send nudge", callback_data: `${DEAL_CB_PREFIX}s:${id}` }])
+  else rows.push([{ text: draftButtonLabel(opts.channel), callback_data: `${DEAL_CB_PREFIX}r:${id}` }])
   const row2: InlineButton[] = [
     { text: "Pause 30 days", callback_data: `${DEAL_CB_PREFIX}p:${id}` },
     { text: "Pass", callback_data: `${DEAL_CB_PREFIX}x:${id}` },
   ]
-  if (!opts.withoutCall) row2.push({ text: "I'll call", callback_data: `${DEAL_CB_PREFIX}c:${id}` })
+  if (!opts.withoutCall) row2.push({ text: "📞 Call", callback_data: `${DEAL_CB_PREFIX}c:${id}` })
   rows.push(row2)
   return rows
 }
 
 /** "dt:s:<uuid>" → { action, id }; null for anything else. */
 export function parseDealCallback(data: string | null | undefined): { action: DealCbAction; id: string } | null {
-  const m = /^dt:([spxc]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(data ?? "")
+  const m = /^dt:([spxcr]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(data ?? "")
   return m ? { action: m[1] as DealCbAction, id: m[2].toLowerCase() } : null
 }
 
 /** The one line appended to a card after a tap. */
 export function tapResultLine(
   r:
-    | { kind: "sent"; how: string; at: Date }
+    | { kind: "sent"; how: string; at: Date; nowTheirMove?: boolean }
     | { kind: "paused"; until: string }
     | { kind: "passed" }
     | { kind: "calling"; until: string },
 ): string {
   switch (r.kind) {
-    case "sent": return `✅ Sent as ${r.how} · ${fmtTime(r.at)}`
+    case "sent": return `✅ Sent as ${r.how} · ${fmtTime(r.at)}${r.nowTheirMove ? " · now their move" : ""}`
     case "paused": return `⏸ Paused to ${fmtDateKey(r.until)}`
     case "passed": return "🚫 Passed"
     case "calling": return `📞 You're calling — back on the list ${fmtDateKey(r.until)} if nothing moves`

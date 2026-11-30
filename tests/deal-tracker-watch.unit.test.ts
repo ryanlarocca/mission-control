@@ -274,8 +274,9 @@ describe("card text", () => {
     expect(owedCardText(d, "2026-11-30")).toBe('🔔 <b>You owe a reply — 12 Oak St</b> · Pat Agent\nThey wrote Nov 28 2026 (2 days ago): "Seller says &lt;yes&gt; &amp; 30 days"')
   })
   it("buttons and callback data", () => {
-    expect(buttonsFor("nudge", ID1)).toEqual([[{ text: "✅ Send nudge", data: `dt:s:${ID1}` }], [{ text: "Pause 30 days", data: `dt:p:${ID1}` }, { text: "Pass", data: `dt:x:${ID1}` }, { text: "I'll call", data: `dt:c:${ID1}` }]])
-    expect(buttonsFor("reply", ID1)).toHaveLength(1)
+    expect(buttonsFor("nudge", ID1)).toEqual([[{ text: "✅ Send nudge", data: `dt:s:${ID1}` }], [{ text: "Pause 30 days", data: `dt:p:${ID1}` }, { text: "Pass", data: `dt:x:${ID1}` }, { text: "📞 Call", data: `dt:c:${ID1}` }]])
+    expect(buttonsFor("reply", ID1)[0]).toEqual([{ text: "✍️ Draft a text", data: `dt:r:${ID1}` }])
+    expect(buttonsFor("owed", ID1, "email")[0]).toEqual([{ text: "✍️ Draft an email", data: `dt:r:${ID1}` }])
   })
   it("header", () => {
     expect(batchHeader({ owe: 3, nudges: 5, paused: 2 })).toBe("Deals this morning: 3 you owe · 5 nudges ready · 2 paused")
@@ -316,7 +317,7 @@ describe("watcher pass", () => {
     expect(d).toMatchObject({ state: "your_move", clock_at: "2026-11-30T19:30:00.000Z", watch_through: "2026-11-30T19:31:00.000Z", card_kind: "reply", card_message_id: 100 })
     expect(h.posts).toHaveLength(1)
     expect(h.posts[0].text).toContain("— your move")
-    expect(h.posts[0].rows).toHaveLength(1)
+    expect(h.posts[0].rows).toHaveLength(2)
     expect(h.events.map((e) => e.kind)).toEqual(["inbound", "reply_card"])
     expect(h.subjects).toHaveLength(0)
     expect(h.fetchCalls[0]).toContain("since=2026-11-23T19%3A00%3A00.000Z")

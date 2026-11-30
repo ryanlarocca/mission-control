@@ -131,13 +131,15 @@ export function batchHeader({ owe = 0, nudges = 0, paused = 0 }) {
 }
 
 /** Buttons in tgSend's {text,data} row format. Row 1 (✅ Send nudge) on nudge cards only. */
-export function buttonsFor(kind, id) {
+export function buttonsFor(kind, id, channel = null) {
   const row2 = [
     { text: "Pause 30 days", data: `dt:p:${id}` },
     { text: "Pass", data: `dt:x:${id}` },
-    { text: "I'll call", data: `dt:c:${id}` },
+    { text: "📞 Call", data: `dt:c:${id}` },
   ]
-  return kind === "nudge" ? [[{ text: "✅ Send nudge", data: `dt:s:${id}` }], row2] : [row2]
+  // Your-move cards: ✍️ writes his reply onto the card for approval (lib/dealTrackerTelegram, dt:r).
+  const row1 = kind === "nudge" ? { text: "✅ Send nudge", data: `dt:s:${id}` } : { text: channel === "email" ? "✍️ Draft an email" : "✍️ Draft a text", data: `dt:r:${id}` }
+  return [[row1], row2]
 }
 
 /** telegram_alert_subjects.line for a deal (lib/alertSubject.ts AlertLine). */

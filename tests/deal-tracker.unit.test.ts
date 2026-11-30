@@ -290,9 +290,12 @@ describe("cards", () => {
   it("buttons + callback data", () => {
     expect(buttonsFor("nudge", ID)).toEqual([
       [{ text: "✅ Send nudge", callback_data: `dt:s:${ID}` }],
-      [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }, { text: "I'll call", callback_data: `dt:c:${ID}` }],
+      [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }, { text: "📞 Call", callback_data: `dt:c:${ID}` }],
     ])
-    expect(buttonsFor("reply", ID, { withoutCall: true })).toEqual([[{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }]])
+    expect(buttonsFor("reply", ID, { withoutCall: true })).toEqual([[{ text: "✍️ Draft a text", callback_data: `dt:r:${ID}` }], [{ text: "Pause 30 days", callback_data: `dt:p:${ID}` }, { text: "Pass", callback_data: `dt:x:${ID}` }]])
+    expect(buttonsFor("owed", ID, { channel: "email" })[0][0].text).toBe("✍️ Draft an email")
+    expect(buttonsFor("nudge", ID, { replyDraft: true })[0][0].text).toBe("✅ Send")
+    expect(parseDealCallback(`dt:r:${ID}`)).toEqual({ action: "r", id: ID })
     expect(parseDealCallback(`dt:s:${ID}`)).toEqual({ action: "s", id: ID })
     expect(parseDealCallback(`dt:z:${ID}`)).toBeNull()
     expect(parseDealCallback("dt:s:nope")).toBeNull()
@@ -347,13 +350,24 @@ function memoryStore(d: TrackedDeal) {
 describe("sendNudge", () => {
   const now = () => at("2026-11-08", "09:15")
 
+  it("his approved reply on a your-move deal flips it to their move with a fresh clock", async () => {
+    const d = deal({ state: "your_move", nudge_stage: 0, next_nudge_on: null })
+    const { state, store } = memoryStore(d)
+    const out = await sendNudge(ID, { store, transport: async () => ({ ok: true, service: "iMessage" }), now, cardMessageId: 900 })
+    expect(out.nowTheirMove).toBe(true)
+    expect(state.deal.state).toBe("their_move")
+    expect(state.deal.clock_at).toBe(now().toISOString())
+    expect(state.deal.nudge_stage).toBe(0)
+    expect(state.deal.next_nudge_on).toBe("2026-11-11")
+  })
+
   it("sends the draft and does NOT touch the clock", async () => {
     const d = deal({ nudge_stage: 2, next_nudge_on: "2026-11-15" })
     const { state, store } = memoryStore(d)
     const sent: string[] = []
     const transport: SendTransport = async (_d, text) => { sent.push(text); return { ok: true, service: "iMessage" } }
     const out = await sendNudge(ID, { store, transport, now, cardMessageId: 900 })
-    expect(out).toEqual({ ok: true, service: "iMessage" })
+    expect(out).toEqual({ ok: true, service: "iMessage", nowTheirMove: false })
     expect(sent).toEqual(["Any word from the seller on 12 Oak St at 1.05?"])
     expect(state.deal.clock_at).toBe(d.clock_at)
     expect(state.deal.nudge_stage).toBe(2)

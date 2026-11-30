@@ -15,11 +15,13 @@
 // through; nudgeAlreadySent stops a second send of the same card / wording.
 
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { fmtLine, type DealActor, type DealEventKind, type DealPatch, type TrackedDeal } from "./dealTracker"
+import { enterTheirMove, fmtLine, type DealActor, type DealEventKind, type DealPatch, type TrackedDeal } from "./dealTracker"
 import { claimSend, getDeal, logDealEvent, nudgeAlreadySent, releaseSend, updateDeal } from "./dealTrackerDb"
 
 export interface SendOutcome {
   ok: boolean
+  /** true when this send was his reply on a your-move deal: it is now their move, fresh clock */
+  nowTheirMove?: boolean
   /** how it went out, for the card line: "iMessage" · "SMS" · "group text" · "email from …" · "text from (408) …" */
   service?: string
   error?: string
@@ -89,14 +91,18 @@ export async function sendNudge(dealId: string, opts: SendNudgeOpts = {}): Promi
       await store.log(dealId, "send_failed", actor, { channel: deal.channel, error: out.error ?? "unknown error" })
       return { ok: false, error: out.error || "send failed" }
     }
+    // His approved reply on a your-move deal IS his answer: their move, fresh
+    // 3-day clock. A nudge on a their-move deal never changes the clock.
+    const replied = deal.state === "your_move"
     await store.update(dealId, {
+      ...(replied ? enterTheirMove(at) : {}),
       last_msg_at: at.toISOString(),
       last_msg_from: "ryan",
       last_msg_text: text.slice(0, 500),
       watch_through: at.toISOString(),
     }, at)
-    await store.log(dealId, "nudge_sent", actor, { channel: deal.channel, service: out.service ?? null, text, card_message_id: deal.card_message_id })
-    return out
+    await store.log(dealId, "nudge_sent", actor, { channel: deal.channel, service: out.service ?? null, text, card_message_id: deal.card_message_id, reply: replied })
+    return { ...out, nowTheirMove: replied }
   } finally {
     await store.release(dealId)
   }

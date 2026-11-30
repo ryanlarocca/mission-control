@@ -134,11 +134,46 @@ export async function handleDealCallback(cb: DealCallbackQuery, deps: { tg?: TgC
     await answer("Sending…")
     const out = await sendNudge(deal.id, { store: supabaseSendStore(sb), cardMessageId: typeof mid === "number" ? mid : null, actor: "ryan", now })
     if (out.ok) {
-      await appendLine(tg, cb, tapResultLine({ kind: "sent", how: out.service || "text", at: now() }), [])
+      await appendLine(tg, cb, tapResultLine({ kind: "sent", how: out.service || "text", at: now(), nowTheirMove: out.nowTheirMove }), [])
     } else if (typeof chatId === "number") {
       // Buttons stay so he can try again.
       await tg("sendMessage", { chat_id: chatId, text: `⚠️ Not sent — ${out.error || "unknown error"}`, reply_to_message_id: mid, allow_sending_without_reply: true })
     }
+    return
+  }
+
+  if (parsed.action === "r") {
+    // ✍️ Draft a text / an email: write his reply, show it on this card, wait for ✅.
+    if (deal.state !== "your_move") {
+      await answer("It's their move now — nothing to answer")
+      return
+    }
+    await answer("Drafting…")
+    const { draftReply } = await import("./dealTrackerDraft")
+    const draft = await draftReply(deal, now())
+    if (typeof chatId !== "number" || typeof mid !== "number") return
+    if (!draft.text) {
+      await tg("sendMessage", { chat_id: chatId, text: `⚠️ No draft — ${draft.error}`, reply_to_message_id: mid, allow_sending_without_reply: true })
+    }
+    let updated: TrackedDeal | null = null
+    try {
+      // The card becomes the deal's live draft card: typed replies edit the wording, ✅ sends it.
+      updated = await updateDeal(sb, deal.id, { nudge_draft: draft.text ?? null, card_message_id: mid, card_kind: "nudge" }, now())
+      await logDealEvent(sb, deal.id, "draft_edit", "system", { text: draft.text ?? null, card_message_id: mid, via: "draft_button", error: draft.error ?? null })
+    } catch (e) {
+      await tg("sendMessage", { chat_id: chatId, text: `⚠️ Couldn't save the draft — ${e instanceof Error ? e.message : String(e)}`, reply_to_message_id: mid, allow_sending_without_reply: true })
+      return
+    }
+    if (!updated) return
+    const holding = !!updated.call_hold_until && updated.call_hold_until > pacificDate(now())
+    await tg("editMessageText", {
+      chat_id: chatId,
+      message_id: mid,
+      text: nudgeCardText(updated, { now: now(), fallback: !draft.text }),
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: buttonsFor("nudge", updated.id, { withoutCall: holding, replyDraft: true }) },
+      disable_web_page_preview: true,
+    })
     return
   }
 
@@ -163,7 +198,19 @@ export async function handleDealCallback(cb: DealCallbackQuery, deps: { tg?: TgC
     await appendLine(tg, cb, tapResultLine({ kind: "passed" }), [])
   } else {
     await answer("OK — you're calling")
-    await appendLine(tg, cb, tapResultLine({ kind: "calling", until: d.call_hold_until ?? "" }), buttonsFor(kindOfCard(cb, deal), deal.id, { withoutCall: true }))
+    const kind = kindOfCard(cb, deal)
+    await appendLine(tg, cb, tapResultLine({ kind: "calling", until: d.call_hold_until ?? "" }), buttonsFor(kind, deal.id, { withoutCall: true, channel: deal.channel, replyDraft: kind === "nudge" && deal.state === "your_move" }))
+    // His phone dials from a tap on a number in a Telegram message, so the
+    // number goes in its own plain message (from the deal row, never model-written).
+    const e164 = deal.contact_phone && /^\+1\d{10}$/.test(deal.contact_phone) ? deal.contact_phone : null
+    if (typeof chatId === "number") {
+      await tg("sendMessage", {
+        chat_id: chatId,
+        text: e164 ? `📞 Tap to call ${deal.contact_name}: ${e164}` : `📞 No phone number saved for ${deal.contact_name} on this deal — add one in the Deals section.`,
+        reply_to_message_id: mid,
+        allow_sending_without_reply: true,
+      })
+    }
   }
 }
 
@@ -227,7 +274,7 @@ export async function handleDealDraftReply(msg: DealReplyMessage, deps: { tg?: T
     message_id: repliedId,
     text: nudgeCardText(updated, { day: header.day, last: header.last, backFromPause: header.backFromPause, now: at }),
     parse_mode: "HTML",
-    reply_markup: { inline_keyboard: buttonsFor("nudge", updated.id, { withoutCall: holding }) },
+    reply_markup: { inline_keyboard: buttonsFor("nudge", updated.id, { withoutCall: holding, replyDraft: updated.state === "your_move" }) },
     disable_web_page_preview: true,
   })
   await say(edited?.ok

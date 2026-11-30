@@ -79,7 +79,7 @@ async function post(ctx, deal, kind, text) {
   const { telegram, store, sleep } = ctx.deps
   if (ctx.posted > 0 && sleep) await sleep(POST_GAP_MS)
   ctx.posted++
-  const id = await telegram.send(text, { rows: kind === "header" ? [] : buttonsFor(kind, deal.id) })
+  const id = await telegram.send(text, { rows: kind === "header" ? [] : buttonsFor(kind, deal.id, deal.channel) })
   if (kind === "header" || id === null || id === undefined) return id ?? null
   // The old card for this deal loses its buttons: one live card per deal.
   if (deal.card_message_id && deal.card_message_id !== id) await safe(ctx, "clear old card", () => telegram.clearButtons(deal.card_message_id))
