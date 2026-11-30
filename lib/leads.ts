@@ -3082,7 +3082,11 @@ ${TEMPERATURE_RUBRIC}
     0. If RYAN committed to send or do something (a number, offer, price,
        comps, a text, an email, info, "I'll get back to you", "let me look
        and I'll text you"), recommended_followup_date = TOMORROW (today + 1),
-       regardless of any timing he or the seller mentioned. Ryan's promise
+       regardless of any timing he or the seller mentioned. ONE EXCEPTION:
+       when Ryan said he would do it the SAME DAY ("this afternoon",
+       "tonight", "later today", "in an hour", "as soon as we hang up",
+       "by end of day"), recommended_followup_date = TODAY and
+       followup_reason quotes his timing words and ends "due today". Ryan's promise
        wins over any seller timeline in the same conversation. The follow-up
        IS the deliverable: followup_reason names the deliverable first, then
        quotes Ryan. Never add days "to confirm receipt" / "to confirm the text
@@ -3427,6 +3431,11 @@ function addDaysIso(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+// Ryan's own same-day timing words, as quoted in the reason. "due tomorrow"
+// style endings never match; a bare "today" does.
+const SAME_DAY_PROMISE =
+  /\b(?:this (?:afternoon|evening|morning)|tonight|later today|today|(?:by |before )?(?:the )?end of (?:the )?day|in (?:an?|a few|a couple(?: of)?|\d+) (?:hours?|minutes?)|right (?:now|away)|as soon as (?:I|we) (?:hang up|get off))\b/i
+
 export function clampOwedFollowup(
   date: string | null,
   reason: string | null,
@@ -3434,6 +3443,15 @@ export function clampOwedFollowup(
 ): { date: string | null; reason: string | null } {
   if (!date || !reason) return { date, reason }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return { date, reason }
+  // Same-day promise (Ryan 2026-11-30: promised an email "this afternoon",
+  // the task was filed for tomorrow and missed today's due-only list). When
+  // the reason carries Ryan's commitment AND same-day wording, it is due
+  // TODAY, whatever date the model picked.
+  if (date > today && mentionsOwedCommitment(reason) && SAME_DAY_PROMISE.test(reason)) {
+    const prefixed = reason.startsWith(OWED_PREFIX) ? reason : OWED_PREFIX + reason
+    console.warn(`[followup] owed clamp: same-day promise but date was ${date} — set to ${today}. reason="${reason}"`)
+    return { date: today, reason: prefixed }
+  }
   const tomorrow = addDaysIso(today, 1)
   // ISO dates compare lexically. Already tomorrow (or today) → untouched, no
   // prefix: the model followed rule 0 and there is nothing to correct.
@@ -3980,7 +3998,10 @@ FOLLOW-UP DATE
     or do something ("I'll get you a number this week", "I'll pull comps and
     email them", "let me look and I'll get back to you"), then
     recommended_followup_date = TOMORROW (today + 1), regardless of any
-    timing he or the sender mentioned. followup_reason names the deliverable
+    timing he or the sender mentioned. ONE EXCEPTION: when Ryan said he
+    would do it the SAME DAY ("this afternoon", "tonight", "later today",
+    "by end of day"), recommended_followup_date = TODAY and followup_reason
+    quotes his timing words. followup_reason names the deliverable
     first, then quotes Ryan ("Email the number Ryan promised — 'I'll get you
     a number this week'"). Never add days "to confirm receipt". Tomorrow is
     the next calendar day, weekends included.

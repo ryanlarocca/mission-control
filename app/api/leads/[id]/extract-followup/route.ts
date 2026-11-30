@@ -32,7 +32,7 @@ export async function POST(
 
 Extract a recommended follow-up date and reason if the notes mention a specific timeframe or cadence (e.g. "every 6 months", "call next week", "follow up in 3 months", "check back in spring").
 
-Rule 0 — the agent's own promise wins. If the notes say the agent committed to send or do something for the lead ("told him I'd send a price", "I'll text her an offer", "need to get him comps", "said I'd get back to them this week"), the date is TOMORROW (today + 1) regardless of any other timing in the notes, and the reason names the deliverable first, then quotes the note ("Send him the price — 'told him I'd send a price'"). Never add days "to confirm receipt". Tomorrow is the next calendar day, weekends included.
+Rule 0 — the agent's own promise wins. If the notes say the agent committed to send or do something for the lead ("told him I'd send a price", "I'll text her an offer", "need to get him comps", "said I'd get back to them this week"), the date is TOMORROW (today + 1) regardless of any other timing in the notes, and the reason names the deliverable first, then quotes the note ("Send him the price — 'told him I'd send a price'"). One exception: if the agent said he would do it the same day ("this afternoon", "tonight", "later today"), the date is TODAY and the reason quotes that timing. Never add days "to confirm receipt". Tomorrow is the next calendar day, weekends included.
 
 Respond with ONLY a JSON object — no markdown, no explanation:
 { "date": "YYYY-MM-DD", "reason": "short reason phrase" }

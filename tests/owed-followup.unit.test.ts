@@ -76,6 +76,18 @@ describe("clampOwedFollowup", () => {
     expect(r2.reason).toBe(already)
   })
 
+  it("(d2) same-day promise → due TODAY, even when the model said tomorrow", () => {
+    const reason = "Email Richard the DST info and referrals — Ryan said 'I'll email that over this afternoon' — due tomorrow."
+    const r = clampOwedFollowup("2026-12-01", reason, "2026-11-30")
+    expect(r.date).toBe("2026-11-30")
+    expect(r.reason).toMatch(/^Owed: /)
+    // no same-day wording → the tomorrow rule is unchanged
+    expect(clampOwedFollowup("2026-12-01", "Ryan said he'd email the comps", "2026-11-30").date).toBe("2026-12-01")
+    // same-day wording without a promise from Ryan → untouched
+    const seller = "Seller said 'call me back this afternoon' — follow up in 7 days."
+    expect(clampOwedFollowup("2026-12-07", seller, "2026-11-30").date).toBe("2026-12-07")
+  })
+
   it("(e) long-horizon guard clears 'couple years' + a near date before the clamp runs", async () => {
     // Through the real email path: guard runs first and nulls both fields,
     // so the clamp has nothing to act on — no resurrected tomorrow task.
