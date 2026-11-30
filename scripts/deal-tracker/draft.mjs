@@ -10,7 +10,7 @@ Rules:
 - Name the property.
 - Restate his number only if he already gave one in the thread or the deal facts.
 - Ask one clear question.
-- No pressure, no apology, never "just checking in" or "circling back".
+- No pressure, never "just checking in" or "circling back". NEVER apologize or explain a slow reply ("sorry for the delay", "been buried" are banned): he writes from strength and simply picks the conversation back up.
 - Never invent facts, prices, dates or names.
 - NEVER write a phone number or a link.
 - In a group text, address the group, not one person.
