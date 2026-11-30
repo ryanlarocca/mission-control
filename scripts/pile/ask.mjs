@@ -89,7 +89,7 @@ const INTRO = /\b(?:this is|it'?s|my name is|i'?m)\s+([A-Z][a-z]+(?: [A-Z][a-z]+
 function intro(text) { const m = INTRO.exec(String(text || "")); if (!m) return null; const name = m[1] || m[3]; const org = m[2] || m[4]; return org ? `${name} (${org.trim()})` : name }
 const clean = (t) => String(t).replace(/\s+/g, " ")
 
-function printTexts(rows, names) { for (const r of rows) console.log(`${fmt(r.at).padEnd(22)} ${(r.group && r.from_me ? "me" : r.name || names.get(last10(r.number)) || r.number || "?").slice(0, 22).padEnd(22)} ${r.from_me ? "→" : "←"} ${r.group ? `[${r.group.label.slice(0, 40)}] ` : ""}${String(r.text).replace(/\s+/g, " ").slice(0, 110)}`) }
+function printTexts(rows, names) { for (const r of rows) console.log(`${fmt(r.at).padEnd(22)} ${(r.group && r.from_me ? "me" : r.name || names.get(last10(r.number)) || r.number || "?").slice(0, 22).padEnd(22)} ${r.from_me ? "→" : "←"} ${r.group ? `[${r.group.label.slice(0, 40)}] ` : ""}${String(r.text).replace(/\s+/g, " ").slice(0, flags.full ? 4000 : 110)}`) }
 // A person with two numbers in the same group chat returns that chat twice — keep one copy.
 const dedupeTexts = (rows) => { const seen = new Set(); return rows.filter((r) => { const k = `${r.at}|${r.group?.chat || ""}|${r.text}`; if (seen.has(k)) return false; seen.add(k); return true }) }
 const groupsParam = () => (flags["no-groups"] ? "0" : "")
