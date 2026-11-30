@@ -189,7 +189,7 @@ async function postOwedCard(ctx, deal) {
 
 async function postNudgeCard(ctx, deal, step, backFromPause) {
   const thread = await safe(ctx, `thread for ${deal.id}`, () => threadFor(ctx, deal))
-  const draft = await draftNudge(deal, thread || [], { complete: ctx.deps.complete, last: step.last, warn: ctx.warn })
+  const draft = await draftNudge(deal, thread || [], { complete: ctx.deps.complete, last: step.last, today: ctx.today, warn: ctx.warn })
   const text = nudgeCardText({ ...deal, nudge_draft: draft.text }, { today: ctx.today, last: step.last, backFromPause, fallback: draft.fallback })
   const id = await post(ctx, deal, "nudge", text)
   if (id === null && !ctx.opts.dry) return ctx.warn(`deal tracker: nudge card for ${deal.id} not posted; stays due`)

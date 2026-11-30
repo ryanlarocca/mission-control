@@ -27,7 +27,7 @@ export function fallbackDraft(deal) {
 
 const fmt = (n) => (n === null || n === undefined || n === "" ? null : `$${Number(n).toLocaleString("en-US")}`)
 
-export function draftPrompt(deal, thread, { last = false } = {}) {
+export function draftPrompt(deal, thread, { last = false, today = null } = {}) {
   const kind = deal.channel === "email" ? "an email reply in the same thread" : deal.channel === "cell_group" ? "a group text" : "a text message"
   const facts = [
     `Property: ${deal.address}`,
@@ -40,6 +40,7 @@ export function draftPrompt(deal, thread, { last = false } = {}) {
   const lines = (thread || []).slice(-12).map((m) => `${m.from === "ryan" ? "OWNER" : "THEM"} (${String(m.at).slice(0, 10)}): ${String(m.text || "").replace(/\s+/g, " ").slice(0, 600)}`)
   return [
     `Write ${kind}.`,
+    today ? `Today is ${today}. Every message below shows its date: work out how long ago things happened and never write "yesterday", "last week" or "the other day" unless the dates say so. After a long silence, don't refer to old events as if they were recent.` : "",
     last ? "This is the LAST nudge: say plainly he will take silence as a no for now." : "",
     "",
     "Deal facts:",
@@ -64,9 +65,9 @@ export function draftAcceptable(text, deal) {
  * Draft the nudge. Never throws: { text, fallback }.
  * `complete` is llm.mjs's complete({system, prompt, maxTokens, tag, thinking}).
  */
-export async function draftNudge(deal, thread, { complete, last = false, warn = () => {} }) {
+export async function draftNudge(deal, thread, { complete, last = false, today = null, warn = () => {} }) {
   try {
-    const raw = await complete({ system: DRAFT_SYSTEM, prompt: draftPrompt(deal, thread, { last }), maxTokens: 400, tag: "[deal-tracker/nudge]", thinking: false })
+    const raw = await complete({ system: DRAFT_SYSTEM, prompt: draftPrompt(deal, thread, { last, today }), maxTokens: 400, tag: "[deal-tracker/nudge]", thinking: false })
     const text = String(raw || "").trim().replace(/^["“]|["”]$/g, "").trim()
     if (draftAcceptable(text, deal)) return { text, fallback: false }
     warn(`nudge draft for ${deal.id} broke a rule, using the fallback: ${text.slice(0, 120)}`)
