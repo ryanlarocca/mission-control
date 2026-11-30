@@ -1,0 +1,124 @@
+// Deal tracker — where thread messages come from. Every source turns its rows
+// into the same shape: { at, from: "ryan" | "them", text, source }.
+//   texts  — The Pile on the mini (GET /pile/texts), one request per check
+//   email  — Gmail threads.get as the deal's mailbox
+//   lines  — relationship_touches (business-line texts, modality sms)
+
+export const SIDECAR = "http://localhost:5799"
+export const TEXTS_TIMEOUT_MS = 8000
+export const ACTIVE_STATES = ["your_move", "their_move", "paused"]
+export const TEXT_CHANNELS = ["cell", "cell_group"]
+
+export const last10 = (s) => String(s ?? "").replace(/\D/g, "").slice(-10)
+
+/** Oldest watch_through among the active text-channel deals, or null (skip the request). */
+export function textsSince(deals) {
+  const ws = deals
+    .filter((d) => ACTIVE_STATES.includes(d.state) && TEXT_CHANNELS.includes(d.channel))
+    .map((d) => Date.parse(d.watch_through))
+    .filter(Number.isFinite)
+  return ws.length ? new Date(Math.min(...ws)).toISOString() : null
+}
+
+/** Does a /pile/texts row belong to this deal's thread? */
+export function textRowMatches(row, deal) {
+  if (!row) return false
+  if (deal.channel === "cell_group") return !!deal.chat_key && row.group?.chat === deal.chat_key
+  if (deal.channel === "cell") {
+    const p = last10(deal.contact_phone)
+    return row.group == null && p.length === 10 && last10(row.number) === p
+  }
+  return false
+}
+
+export function textRowToMessage(row) {
+  return { at: row.at, from: row.from_me ? "ryan" : "them", text: row.text ?? "", source: "texts" }
+}
+
+/**
+ * One GET /pile/texts with an 8 s timeout. Never throws:
+ *   { ok: true, rows } | { ok: false, error }
+ */
+export async function fetchTexts({ fetch: f = fetch, since, limit = 2000, phone = null, timeoutMs = TEXTS_TIMEOUT_MS, base = SIDECAR }) {
+  const u = new URL(`${base}/pile/texts`)
+  if (since) u.searchParams.set("since", since)
+  if (phone) u.searchParams.set("phone", phone)
+  u.searchParams.set("limit", String(limit))
+  const ac = new AbortController()
+  let timer
+  try {
+    const timeout = new Promise((_, rej) => {
+      timer = setTimeout(() => {
+        ac.abort()
+        rej(new Error(`timed out after ${timeoutMs / 1000}s`))
+      }, timeoutMs)
+    })
+    const res = await Promise.race([f(u.toString(), { signal: ac.signal }), timeout])
+    if (!res.ok) return { ok: false, error: `pile/texts HTTP ${res.status}` }
+    const rows = await Promise.race([res.json(), timeout])
+    if (!Array.isArray(rows)) return { ok: false, error: "pile/texts did not return a list" }
+    return { ok: true, rows }
+  } catch (e) {
+    return { ok: false, error: e?.message || String(e) }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// ------------------------------------------------------------------ email
+
+function header(headers, name) {
+  const h = (headers || []).find((x) => x.name?.toLowerCase() === name.toLowerCase())
+  return h?.value || ""
+}
+export function emailOf(from) {
+  const m = /<([^>]+)>/.exec(from || "")
+  return (m ? m[1] : from || "").trim().toLowerCase()
+}
+
+/** Gmail thread (threads.get data) → messages. "From him" = From is one of `ours`. */
+export function threadToMessages(thread, ours) {
+  const own = new Set([...ours].map((x) => String(x || "").toLowerCase()).filter(Boolean))
+  return (thread?.messages || [])
+    .filter((m) => !(m.labelIds || []).includes("DRAFT"))
+    .map((m) => ({
+      at: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : null,
+      from: own.has(emailOf(header(m.payload?.headers, "From"))) ? "ryan" : "them",
+      text: decodeSnippet(m.snippet || ""),
+      source: "email",
+      id: m.id,
+    }))
+    .filter((m) => m.at)
+}
+
+export function decodeSnippet(s) {
+  return String(s).replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+}
+
+/** Every mailbox that counts as him: the deal's, the inbox agent's, and config/email-campaigns.json. */
+export function ourMailboxes(deal, inboxMailbox, campaignConfig = {}) {
+  const out = new Set()
+  if (deal?.mailbox) out.add(deal.mailbox.toLowerCase())
+  if (inboxMailbox) out.add(inboxMailbox.toLowerCase())
+  for (const [addr, v] of Object.entries(campaignConfig || {})) {
+    if (addr.includes("@")) out.add(addr.toLowerCase())
+    if (v && typeof v.mailbox === "string") out.add(v.mailbox.toLowerCase())
+  }
+  return out
+}
+
+// ------------------------------------------------------------------ business lines
+
+/** relationship_touches rows → messages for one line deal. inbound → them; sent with twilio_number → him. */
+export function touchesToMessages(rows, deal) {
+  const out = []
+  for (const r of rows || []) {
+    if (r.relationship_id !== deal.relationship_id) continue
+    if (r.modality && r.modality !== "sms") continue
+    // A touch on a different business line than the deal's thread is another conversation.
+    if (deal.twilio_line && r.twilio_number && last10(r.twilio_number) !== last10(deal.twilio_line)) continue
+    if (r.action === "inbound") out.push({ at: r.occurred_at, from: "them", text: r.message ?? "", source: "line" })
+    else if (r.action === "sent" && r.twilio_number) out.push({ at: r.occurred_at, from: "ryan", text: r.message ?? "", source: "line" })
+  }
+  return out.filter((m) => m.at)
+}

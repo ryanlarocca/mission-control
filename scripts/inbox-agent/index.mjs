@@ -2900,6 +2900,7 @@ async function main() {
   if (!flag("no-events")) await scanEvents(ctx, { dry: DRY, backfillDays: EVENTS_BACKFILL ? parseDays(EVENTS_BACKFILL) : null })
   await runFetches(ctx)
   await resolveLoops(ctx)
+  await import("../deal-tracker/run.mjs").then((m) => m.dealTrackerPass({ dry: DRY })).catch((e) => warn("deal tracker:", e.message))
   await interviewStep(ctx)
   await maybeDigest(ctx, flag("digest-now"))
   await maybeTeachback(ctx, flag("teachback-now"))
