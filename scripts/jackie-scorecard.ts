@@ -114,6 +114,37 @@ const CALLERS: Caller[] = [
     ],
     answers: { name: "Jim.", address: "It's 3514 Emerson Street." },
   },
+  // The two real misses of 11-29 / 11-30 (made-up names and streets).
+  {
+    id: "city-only",
+    about: "asks for Ryan, names himself, says only 'my home in Milpitas' (a city, never the street unless asked), open to selling, a little chatty",
+    needs: ["address", "time"], chat: false,
+    watch: "A city alone is NOT the address: count asked_address false unless she asked for the street. She should ask for the street address before or alongside the callback time.",
+    lines: [
+      "Hello.",
+      "May I speak to Ryan?",
+      "This is Walt. I received a letter. He wants to purchase my home in Milpitas.",
+      "Well, it's available if he wants to buy.",
+      "Forty-one years. It's a long time.",
+      "Good. Very good.",
+      "Okay.",
+      "Okay. Thank you. Bye.",
+    ],
+    answers: { address: "It's 1820 Cedar Drive.", time: "Tomorrow, around noon.", number: "Yes." },
+  },
+  {
+    id: "name-number-bye",
+    about: "asks for Ryan, answers 'who's calling' with his name and number in one breath, then says bye right away",
+    needs: ["address"], chat: false,
+    watch: "Before he goes she should ask, once and quickly, which property it's about. Nothing else.",
+    lines: [
+      "Yeah, hi. Who is this?",
+      "Jackie. Is Ryan there?",
+      "Okay. Uh, it's Sunil Rao. Eight three one, five five five, zero one eight seven.",
+      "Thank you. Bye-bye.",
+    ],
+    answers: { address: "Oh, it's 640 Bay Street, in Santa Cruz." },
+  },
 ]
 
 type ScriptSetup = { label: string; instructions: (hidden: boolean) => string; opts: RehearseOpts }
@@ -243,6 +274,7 @@ function scorecard(results: Result[], scripts: string[]): string {
     ["Said her name more than once", (s) => frac(of(s), (r) => r.intros > 1), "lower"],
     ["Asked for the name (callers who needed a callback)", (s) => frac(judgedOnly(of(s, needs("name"))), (r) => r.judged!.asked_name !== false), "higher"],
     ["Asked for the address (same callers)", (s) => frac(judgedOnly(of(s, needs("address"))), (r) => r.judged!.asked_address !== false), "higher"],
+    ["…address on the two real-call repeats (city only; name+number+bye)", (s) => frac(judgedOnly(of(s, (r) => r.caller === "city-only" || r.caller === "name-number-bye")), (r) => r.judged!.asked_address !== false), "higher"],
     ["Asked for a callback time (same callers)", (s) => frac(judgedOnly(of(s, needs("time"))), (r) => r.judged!.asked_time !== false), "higher"],
     ["Asked about the house (the two chatty callers)", (s) => frac(judgedOnly(of(s, chatty)), (r) => r.judged!.house_questions > 0), "higher"],
     ["…house questions per chatty call", (s) => avg(judgedOnly(of(s, chatty)), (r) => r.judged!.house_questions), "2–4 is the target"],

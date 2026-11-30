@@ -25,7 +25,7 @@ export const VOICE_TEST_VOICE = "marin"
 // How v4 was picked, all on 11-25: a model bake-off (gpt-live-1.1), a
 // four-script round by ear, two blind rounds, then scripts/jackie-scorecard.ts
 // (v1 vs v4, 30 rehearsal calls each) and Ryan's own calls.
-export type JackieScript = "v1" | "v2" | "v3" | "v4"
+export type JackieScript = "v1" | "v2" | "v3" | "v4" | "v5"
 export const JACKIE_LIVE_SCRIPT: JackieScript = "v4"
 
 // Test-line keypad menu for comparing scripts or models by ear: list options

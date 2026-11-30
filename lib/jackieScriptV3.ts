@@ -203,6 +203,44 @@ export function buildJackieV4(base: string = JACKIE_V2_INSTRUCTIONS): { text: st
 
 export const JACKIE_V4_INSTRUCTIONS = buildJackieV4().text
 
+// v5 (2026-11-30) = v4 + the property ask tightened. Ryan: "Jackie missed
+// getting the property address on her last two calls." 11-29 a caller said
+// "my home in Milpitas" and she took the city as the address (house questions,
+// callback, never the street). 11-30 a caller asked for Ryan and gave his name
+// and number in one breath; "giving you a number" reads as wrapping up, so
+// she said "got your number" and he was gone in 28 s. Only these three
+// sentences change; the pickup, name and callback wording stay as tuned.
+// First draft asked "who's calling, and which house?" in one question and
+// said "a city isn't the address": on the scorecard callers answered one half,
+// and she kept asking for a street she already had (3 of 4 runs). Now: one
+// question at a time, the street asked once and only when all she has is a city.
+const V5_SWAPS: [from: string, to: string][] = [
+  [
+    `1. Which property: the address. Ask once, naturally. A street number and street name are enough, and the city helps.`,
+    `1. Which property: the address. Ask once, naturally. A street number and street name are enough, and the city helps. If all they've given you is a city ("my house in Milpitas"), that isn't enough for Ryan to find it: ask once for the street. Once they've said a street, you have the property, wherever the city came up.`,
+  ],
+  [
+    `If they haven't given their name, ask who's calling; if they have, use it and don't ask.`,
+    `If they haven't given their name, ask who's calling; if they have, use it and don't ask. Your very next question is which house it's about, unless they've said it. (One question at a time: asked together, people answer one half.)`,
+  ],
+  [
+    `The one thing you may still ask for is a callback number when you don't have one that works.`,
+    `Two things you may still ask for, in that same short turn: which property it's about, if you don't have the street yet (one quick "and which house is it?", never twice), and a callback number when you don't have one that works. Someone who answers "who's calling?" with their name and number isn't leaving; they've answered you, so if you don't have the property yet, ask for it.`,
+  ],
+]
+
+export function buildJackieV5(base: string = JACKIE_V4_INSTRUCTIONS): { text: string; missed: string[] } {
+  let text = base
+  const missed: string[] = []
+  for (const [from, to] of V5_SWAPS) {
+    if (text.includes(from)) text = text.replace(from, to)
+    else missed.push(from.slice(0, 60))
+  }
+  return { text, missed }
+}
+
+export const JACKIE_V5_INSTRUCTIONS = buildJackieV5().text
+
 /**
  * Everything that differs between her scripts for one call: the instructions
  * with the per-call CALLER ID and CALLBACK TIMING notes, and (v2–v4) the
@@ -219,7 +257,7 @@ export function jackieScriptSetup(script: JackieScript, caller: string, now: Dat
   if (script === "v1") {
     return { instructions: VOICE_TEST_INSTRUCTIONS + callerIdNote(caller) + callbackTimingNote(now), newStyle: false, reasonNote: null, backendInstructions: null }
   }
-  const base = script === "v2" ? JACKIE_V2_INSTRUCTIONS : script === "v3" ? JACKIE_V3_INSTRUCTIONS : JACKIE_V4_INSTRUCTIONS
+  const base = script === "v2" ? JACKIE_V2_INSTRUCTIONS : script === "v3" ? JACKIE_V3_INSTRUCTIONS : script === "v4" ? JACKIE_V4_INSTRUCTIONS : JACKIE_V5_INSTRUCTIONS
   return {
     instructions: base + callerIdNoteV2(caller) + callbackTimingNoteV2(now),
     newStyle: true,

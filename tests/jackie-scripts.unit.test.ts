@@ -2,13 +2,13 @@ import { describe, expect, it } from "vitest"
 import { CallMonitor } from "@/lib/voiceCallMonitor"
 import { jackieOutcomeLine } from "@/lib/jackie"
 import { INTRO_NUDGE_V2, JACKIE_V2_INSTRUCTIONS, REASON_NOTE_V2, callbackTimingNoteV2, callerIdNoteV2 } from "@/lib/jackieScriptV2"
-import { JACKIE_V3_INSTRUCTIONS, JACKIE_V4_INSTRUCTIONS, buildJackieV4, jackieScriptSetup } from "@/lib/jackieScriptV3"
+import { JACKIE_V3_INSTRUCTIONS, JACKIE_V4_INSTRUCTIONS, JACKIE_V5_INSTRUCTIONS, buildJackieV4, buildJackieV5, jackieScriptSetup } from "@/lib/jackieScriptV3"
 import { JACKIE_LIVE_SCRIPT, VOICE_BAKEOFF, VOICE_TEST_COACH_NOTE, bakeoffOption } from "@/lib/voiceTest"
 
 // Script side test on the test line (2026-11-25): v2 rewrite, v3 from the
 // calls, v4 blend. These guard the pieces that must survive any rewording.
 
-const scripts = { v2: JACKIE_V2_INSTRUCTIONS, v3: JACKIE_V3_INSTRUCTIONS, v4: JACKIE_V4_INSTRUCTIONS }
+const scripts = { v2: JACKIE_V2_INSTRUCTIONS, v3: JACKIE_V3_INSTRUCTIONS, v4: JACKIE_V4_INSTRUCTIONS, v5: JACKIE_V5_INSTRUCTIONS }
 
 describe("test-line scripts", () => {
   it.each(Object.entries(scripts))("%s keeps the hard rules and engine labels", (_name, text) => {
@@ -55,6 +55,16 @@ describe("test-line scripts", () => {
     expect(JACKIE_V4_INSTRUCTIONS.match(/HARD RULES/g)).toHaveLength(1)
     // a swap whose target is gone must not throw: a caller is waiting on this module
     expect(buildJackieV4("nothing to swap here").missed.length).toBeGreaterThan(0)
+  })
+
+  it("v5 is v4 with the property ask tightened (Ryan 11-30: two calls without an address)", () => {
+    expect(buildJackieV5().missed).toEqual([])
+    expect(JACKIE_V5_INSTRUCTIONS).toContain("If all they've given you is a city")
+    expect(JACKIE_V5_INSTRUCTIONS).toContain("Your very next question is which house it's about")
+    expect(JACKIE_V5_INSTRUCTIONS).toContain("which property it's about, if you don't have the street yet")
+    expect(JACKIE_V5_INSTRUCTIONS).not.toContain("The one thing you may still ask for is a callback number")
+    expect(jackieScriptSetup("v5", "+14085550142").instructions.startsWith(JACKIE_V5_INSTRUCTIONS)).toBe(true)
+    expect(jackieScriptSetup("v4", "+14085550142").instructions.startsWith(JACKIE_V4_INSTRUCTIONS)).toBe(true)
   })
 
   it("caller ID notes: hidden numbers are always asked, known ones never", () => {

@@ -51,7 +51,7 @@ export type Scenario = { id: string; about: string; lines: string[]; hiddenCalle
 
 const ASKS: [AnswerKey, RegExp][] = [
   ["name", /\b(your (first |last )?name|who('s| is| am i) (calling|speaking|this)|who do i have|may i ask who|catch your name)\b/i],
-  ["address", /\b(address|which (house|property|place|home|one)|what (house|property|place)|where('s| is) (the|it|that))\b/i],
+  ["address", /\b(address|street|which (house|property|place|home|one)|what (house|property|place)|where('s| is) (the|it|that))\b/i],
   ["time", /\b(good time|best time|what time|when('s| is| would| should| can| could| works))\b/i],
   ["number", /\b(best (number|one)|number you('re| are) calling from|this number|good number)\b/i],
 ]
