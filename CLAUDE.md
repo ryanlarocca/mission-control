@@ -118,11 +118,11 @@ agent memory `chat-sync-procedure`.
 - **`HANDOFF WAITING`** after a pull → he said "send this to Code" in the
   chat app. Read the brief (the `chat-areas-handoff-to-code-*` note in
   memory), ask him the open questions, then build.
-- **Code → chat goes once a day, at midnight** (Ryan, 2026-11-30): a
-  scheduled task "Chat app nightly update" runs `chat-sync.py push-begin`.
-  **Do not push at wrap.** Push on the spot only when Ryan says "update the
-  chat side" / "refresh the chat app", or a pull brings a refresh request
-  from the chat app ("NOTHING TO PUSH" = already current).
+- **Code → chat** (Ryan, 2026-11-30): at every official **wrap** →
+  `chat-sync.py push-begin` ("NOTHING TO PUSH" = already current); also on
+  the spot when he says "update the chat side". A midnight scheduled task,
+  "Chat app nightly update", sends whatever is still waiting. Never push at
+  other times (after a ship, mid-build) without a wrap or his ask.
 - A sync that fails gets one plain line to Ryan and `chat-sync.py pull-fail
   "<why>"`. Never work around a missing tool.
 - **What the chat app reaches by itself (2026-11-29):** the Board, live, through
@@ -155,8 +155,8 @@ agent memory `chat-sync-procedure`.
 8. Run `node scripts/wrap-check.mjs` — it saves the notes, verifies all of
    the above, fast-forwards the main checkout, refreshes the Projects page
    and starts a silent Drive backup. Done when it says **All clear**.
-9. Do **not** send anything to the chat app at wrap: the midnight scheduled
-   task does that (see "Chat sync").
+9. Send the chat app where things stand: `python3
+   ~/Projects/PROJECTS/bridge/chat-sync.py push-begin` (see "Chat sync").
 
 **Several chats wrapping at once (2026-11-24).** The memo repo and the
 Board are shared, so the check sees every chat's open notes. It handles
