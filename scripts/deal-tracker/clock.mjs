@@ -120,8 +120,9 @@ export function advanceNudge(deal, today) {
  *  and the reply card for it was posted on an earlier morning (not in this same batch). */
 export function owedDue(deal, today) {
   if (deal.state !== "your_move") return false
-  if (!deal.reply_card_at) return false
-  if (pacificDate(deal.reply_card_at) >= today) return false
+  // No card when they write (Ryan 2026-11-30: he already got the text, a card
+  // is a double alert). The only reminder is the next morning's, and only if
+  // their message is from an earlier day and still unanswered.
   if (pacificDate(deal.clock_at) >= today) return false
   if (deal.owed_reminded_on && deal.owed_reminded_on >= today) return false
   return callHoldOk(deal, today)

@@ -310,15 +310,13 @@ describe("nudge draft", () => {
 const replyText = (at: string, text: string, over: any = {}) => ({ at, number: "4085550101", name: null, from_me: false, text, group: null, source: "live", ...over })
 
 describe("watcher pass", () => {
-  it("a reply flips the deal and posts the reply card right away; a personal-cell deal records no alert subject", async () => {
+  it("a reply flips the deal to your move and posts NO card (he already got the text)", async () => {
     const h = harness({ deals: [deal({ relationship_id: REL })], texts: [replyText("2026-11-30T19:30:00.000Z", "Seller will take $1.1M"), replyText("2026-11-30T19:31:00.000Z", 'Liked “Would you take $1.05M?”')], settings: { batch_on: "2026-11-30" } })
     await runDealTracker(h.deps as any, {})
     const d = h.rows.get(ID1)!
-    expect(d).toMatchObject({ state: "your_move", clock_at: "2026-11-30T19:30:00.000Z", watch_through: "2026-11-30T19:31:00.000Z", card_kind: "reply", card_message_id: 100 })
-    expect(h.posts).toHaveLength(1)
-    expect(h.posts[0].text).toContain("— your move")
-    expect(h.posts[0].rows).toHaveLength(3)
-    expect(h.events.map((e) => e.kind)).toEqual(["inbound", "reply_card"])
+    expect(d).toMatchObject({ state: "your_move", clock_at: "2026-11-30T19:30:00.000Z", watch_through: "2026-11-30T19:31:00.000Z" })
+    expect(h.posts).toHaveLength(0)
+    expect(h.events.map((e) => e.kind)).toEqual(["inbound"])
     expect(h.subjects).toHaveLength(0)
     expect(h.fetchCalls[0]).toContain("since=2026-11-23T19%3A00%3A00.000Z")
     expect(h.fetchCalls[0]).toContain("limit=2000")
@@ -359,7 +357,7 @@ describe("watcher pass", () => {
     expect(h.fetchCalls).toHaveLength(0)
   })
 
-  it("quiet hours: the reply card waits for the morning batch", async () => {
+  it("an unanswered reply shows up once, as a you-owe card in the next morning's batch", async () => {
     const h = harness({ now: AT_2200, deals: [deal()], texts: [replyText("2026-12-01T05:50:00.000Z", "Counter at $1.12M")], settings: { batch_on: "2026-11-30" } })
     await runDealTracker(h.deps as any, {})
     expect(h.rows.get(ID1)).toMatchObject({ state: "your_move", reply_card_at: null })
@@ -367,8 +365,9 @@ describe("watcher pass", () => {
     // next morning 08:30
     ;(h.deps as any).now = () => new Date("2026-12-01T16:30:00.000Z")
     await runDealTracker(h.deps as any, {})
-    expect(h.posts.map((p) => p.text.split("\n")[0])).toEqual(["Deals this morning: 1 you owe", "💬 <b>12 Oak St</b> · Pat Agent — your move"])
-    expect(h.rows.get(ID1)!.reply_card_at).toBe("2026-12-01T16:30:00.000Z")
+    expect(h.posts.map((p) => p.text.split("\n")[0])).toEqual(["Deals this morning: 1 you owe", "🔔 <b>You owe a reply — 12 Oak St</b> · Pat Agent"])
+    expect(h.posts[1].rows).toHaveLength(3)
+    expect(h.rows.get(ID1)!.owed_reminded_on).toBe("2026-12-01")
   })
 
   it("sidecar timeout: logged, counted, no throw; one ops alert after 4 in a row", async () => {
@@ -493,8 +492,8 @@ describe("watcher pass", () => {
 })
 
 describe("owed rule", () => {
-  it("not on the morning its reply card was posted; again the next morning", () => {
-    const d = deal({ state: "your_move", clock_at: "2026-11-29T05:00:00Z", reply_card_at: "2026-11-30T16:30:00Z" })
+  it("never the day they wrote; every morning after until handled", () => {
+    const d = deal({ state: "your_move", clock_at: "2026-11-30T20:00:00Z", reply_card_at: null })
     expect(owedDue(d, "2026-11-30")).toBe(false)
     expect(owedDue(d, "2026-12-01")).toBe(true)
     expect(owedDue({ ...d, owed_reminded_on: "2026-12-01" }, "2026-12-01")).toBe(false)

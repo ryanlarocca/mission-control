@@ -16,6 +16,7 @@ import { ACTIVE_STATES, TEXT_CHANNELS, fetchTexts, last10, ourMailboxes, textRow
 export const CHECK_EVERY_MS = 14 * 60 * 1000
 export const TEXT_FAILS_BEFORE_ALERT = 4
 export const POST_GAP_MS = 400
+export const INSTANT_REPLY_CARDS = false
 export const TEXTS_OVERLAP_MS = 3 * 60 * 60 * 1000
 export const SETTINGS_KEY = "deal_tracker"
 
@@ -252,9 +253,8 @@ async function morningBatch(ctx, deals) {
   }
 
   // c + d. you owe: held reply cards, then owed reminders
-  const held = deals.filter((x) => x.state === "your_move" && !x.reply_card_at)
   const owed = deals.filter((x) => owedDue(x, today))
-  const owe = [...held.map((d) => ({ d, kind: "reply" })), ...owed.map((d) => ({ d, kind: "owed" }))].sort((a, b) => byClock(a.d, b.d))
+  const owe = owed.map((d) => ({ d, kind: "owed" })).sort((a, b) => byClock(a.d, b.d))
   nudges.sort((a, b) => byClock(a.deal, b.deal))
 
   const header = batchHeader({ owe: owe.length, nudges: nudges.length, paused: ctx.stats.autoPaused })
@@ -292,7 +292,11 @@ export async function runDealTracker(rawDeps, opts = {}) {
 
   if (opts.batchNow || batchDue(ctx.now, settings.batch_on)) await morningBatch(ctx, deals)
 
-  if (!isQuietHours(ctx.now)) {
+  // Instant "they replied" cards are OFF (Ryan 2026-11-30): the deal still
+  // flips to your move on the page; Telegram hears about it only in the next
+  // morning's batch if it is still unanswered. Set INSTANT_REPLY_CARDS to
+  // bring them back.
+  if (INSTANT_REPLY_CARDS && !isQuietHours(ctx.now)) {
     for (const d of deals.filter((x) => x.state === "your_move" && !x.reply_card_at && callHoldOk(x, ctx.today)).sort(byClock)) await postReplyCard(ctx, d)
   }
   ctx.log(`deal tracker: ${deals.length} active · ${ctx.stats.applied} new messages · ${ctx.stats.replyCards} reply cards · ${ctx.stats.owed} owed · ${ctx.stats.nudges} nudges · ${ctx.stats.autoPaused} auto-paused${ctx.stats.batch ? " · morning batch" : ""}${opts.dry ? " (dry run)" : ""}`)
