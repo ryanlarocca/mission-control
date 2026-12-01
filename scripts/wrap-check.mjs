@@ -229,7 +229,8 @@ if (!warn.length) {
     const sync = path.join(MEMOS, "bridge/chat-sync.py")
     if (fs.existsSync(sync)) {
       const state = execFileSync("python3", [sync, "push-check"], { encoding: "utf8", timeout: 90_000 }).trim()
-      if (state.startsWith("BEHIND")) console.log(`\n→ Last step: the chat app is behind. Run: python3 ${sync} push-begin`)
+      // Ryan 2026-11-30: no push at wrap. A midnight scheduled task sends it; sooner only when he asks.
+      if (state.startsWith("BEHIND")) console.log("\n→ Chat app is behind; the midnight update sends it. Do NOT push now unless Ryan asked (\"update the chat side\").")
       else if (state.startsWith("CURRENT")) console.log("\n→ Chat app already has the current state.")
     }
   } catch { /* the pointer is optional */ }
