@@ -473,6 +473,34 @@ describe("watcher pass", () => {
     expect(h.rows.get(ID1)).toMatchObject({ state: "your_move", last_msg_text: "They countered at $1.12M" })
   })
 
+  it("email deal: a NEW email from the contact (not on the saved thread) flips it — Nola 12-2", async () => {
+    const thread = { messages: [
+      { id: "m1", internalDate: String(Date.parse("2026-11-23T19:00:00Z")), snippet: "Can I see it this week?", payload: { headers: [{ name: "From", value: "owner@example.com" }] } },
+    ] }
+    const h = harness({ deals: [deal({ channel: "email", gmail_thread_id: "t1", mailbox: "owner@example.com", contact_email: "patagent@brokerage.example", state: "their_move" })], thread, settings: { batch_on: "2026-11-30" } })
+    const queries: string[] = []
+    ;(h.deps as any).gmailSearch = async (_mb: string, q: string) => {
+      queries.push(q)
+      return [{ id: "n1", internalDate: String(Date.parse("2026-11-30T02:10:00Z")), snippet: "Here is the link for the inspection reports", payload: { headers: [{ name: "From", value: "Pat Agent <pat.agent@brokerage.example>" }, { name: "Subject", value: "12 Oak Inspections" }] } }]
+    }
+    await runDealTracker(h.deps as any, {})
+    expect(queries[0]).toContain("from:patagent@brokerage.example")
+    expect(queries[0]).toContain('from:"Pat Agent"')
+    expect(h.rows.get(ID1)).toMatchObject({ state: "your_move", last_msg_text: "Here is the link for the inspection reports" })
+  })
+
+  it("email search: someone else's mail and a shared agent's other deal don't count", async () => {
+    const other = { id: "x1", internalDate: String(Date.parse("2026-11-30T02:10:00Z")), snippet: "Pat Agent said hi", payload: { headers: [{ name: "From", value: "Someone Else <se@example.com>" }] } }
+    const otherDeal = { id: "x2", internalDate: String(Date.parse("2026-11-30T03:10:00Z")), snippet: "Update on 99 Elm", payload: { headers: [{ name: "From", value: "Pat Agent <pat@brokerage.example>" }, { name: "Subject", value: "99 Elm" }] } }
+    const a = deal({ channel: "email", gmail_thread_id: "t1", mailbox: "owner@example.com", contact_email: "pat@brokerage.example", state: "their_move" })
+    const b = deal({ id: ID2, address: "99 Elm St", channel: "email", gmail_thread_id: "t2", mailbox: "owner@example.com", contact_email: "pat@brokerage.example", state: "their_move" })
+    const h = harness({ deals: [a, b], thread: { messages: [] }, settings: { batch_on: "2026-11-30" } })
+    ;(h.deps as any).gmailSearch = async () => [other, otherDeal]
+    await runDealTracker(h.deps as any, {})
+    expect(h.rows.get(ID1)!.state).toBe("their_move")
+    expect(h.rows.get(ID2)).toMatchObject({ state: "your_move", last_msg_text: "Update on 99 Elm" })
+  })
+
   it("dry run: prints every write and card, changes nothing", async () => {
     const out: string[] = []
     const h = harness({ now: AT_0830, deals: [deal()], texts: [] })

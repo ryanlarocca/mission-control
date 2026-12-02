@@ -11,7 +11,7 @@
 import { advanceNudge, applyMessages, batchDue, callHoldOk, isQuietHours, owedDue, pacificDate, unpausePatch } from "./clock.mjs"
 import { alertSubjectRow, batchHeader, buttonsFor, nudgeCardText, owedCardText, replyCardText } from "./cards.mjs"
 import { draftNudge } from "./draft.mjs"
-import { ACTIVE_STATES, TEXT_CHANNELS, fetchTexts, last10, ourMailboxes, textRowMatches, textRowToMessage, textsSince, threadToMessages, touchesToMessages } from "./sources.mjs"
+import { ACTIVE_STATES, TEXT_CHANNELS, contactQuery, fetchTexts, last10, messageWithContact, normEmail, ourMailboxes, streetTag, textRowMatches, textRowToMessage, textsSince, threadToMessages, touchesToMessages } from "./sources.mjs"
 
 export const CHECK_EVERY_MS = 14 * 60 * 1000
 export const TEXT_FAILS_BEFORE_ALERT = 4
@@ -142,7 +142,36 @@ async function readEmail(ctx, deals) {
     if (!thread) continue
     out.set(d.id, threadToMessages(thread, ourMailboxes(d, ctx.deps.inboxMailbox, ctx.deps.campaignConfig)))
   }
+  await searchContactEmail(ctx, deals, out)
   return out
+}
+
+/** New emails with the deal's contact that aren't on the saved thread (new subject, forwarded, other mailbox). */
+async function searchContactEmail(ctx, deals, out) {
+  if (!ctx.deps.gmailSearch) return
+  const live = deals.filter((d) => (d.contact_email || d.contact_name) && !["passed", "dead", "contract"].includes(d.state))
+  // One agent, two deals: a search hit only counts for a deal when it names that deal's street.
+  const key = (d) => (d.contact_email ? normEmail(d.contact_email) : String(d.contact_name).toLowerCase())
+  const shared = new Map()
+  for (const d of live) shared.set(key(d), (shared.get(key(d)) || 0) + 1)
+  const floor = Date.parse(ctx.nowIso) - 14 * 86400000
+  for (const d of live) {
+    const since = new Date(Math.max(Date.parse(d.watch_through) || 0, floor)).toISOString()
+    const mailbox = d.mailbox || ctx.deps.inboxMailbox
+    const q = contactQuery(d, since)
+    if (!q) continue
+    const hits = await safe(ctx, `gmail search for ${d.id} (${mailbox})`, () => ctx.deps.gmailSearch(mailbox, q))
+    if (!hits?.length) continue
+    const ours = ourMailboxes(d, ctx.deps.inboxMailbox, ctx.deps.campaignConfig)
+    const tag = shared.get(key(d)) > 1 ? streetTag(d) : null
+    const keep = hits.filter((m) => messageWithContact(m, d, ours))
+      .filter((m) => !tag || `${m.snippet || ""} ${(m.payload?.headers || []).find((x) => x.name === "Subject")?.value || ""}`.toLowerCase().includes(tag))
+    if (!keep.length) continue
+    const have = out.get(d.id) || []
+    const seen = new Set(have.map((x) => x.id))
+    const extra = threadToMessages({ messages: keep }, ours).filter((x) => !seen.has(x.id))
+    if (extra.length) out.set(d.id, [...have, ...extra])
+  }
 }
 
 async function readLines(ctx, deals) {

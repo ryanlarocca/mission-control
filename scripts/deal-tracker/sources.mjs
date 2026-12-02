@@ -91,6 +91,59 @@ export function threadToMessages(thread, ours) {
     .filter((m) => m.at)
 }
 
+/**
+ * Email that isn't on the deal's saved thread (2026-12-02: Tami sent the Nola inspection
+ * reports as a NEW email and the tracker never saw it). Addresses compare without dots or
+ * +tags in the local part (tamilantis@ = tami.lantis@); the display name counts too.
+ */
+export function normEmail(addr) {
+  const a = String(addr || "").trim().toLowerCase()
+  const at = a.lastIndexOf("@")
+  if (at < 1) return a
+  return a.slice(0, at).split("+")[0].replace(/\./g, "") + a.slice(at)
+}
+
+function nameOf(from) {
+  const m = /^\s*"?([^"<]*?)"?\s*</.exec(from || "")
+  return (m ? m[1] : "").trim().toLowerCase()
+}
+
+function addressList(v) {
+  return String(v || "").split(",").map((x) => ({ email: normEmail(emailOf(x)), name: nameOf(x) }))
+}
+
+/** Gmail query for anything to/from the deal's contact since `sinceIso`; null when the deal has no email or name to go on. */
+export function contactQuery(deal, sinceIso) {
+  const terms = []
+  if (deal?.contact_email) terms.push(`from:${deal.contact_email}`, `to:${deal.contact_email}`)
+  const name = String(deal?.contact_name || "").trim()
+  if (name.split(/\s+/).length >= 2 && !/["{}()]/.test(name)) terms.push(`from:"${name}"`, `to:"${name}"`)
+  if (!terms.length) return null
+  const after = Math.floor(Date.parse(sinceIso) / 1000)
+  return `{${terms.join(" ")}}` + (Number.isFinite(after) ? ` after:${after}` : "") + " -in:drafts"
+}
+
+/** Is this message between him and the deal's contact? (search hits are re-checked here; Gmail's name match is loose) */
+export function messageWithContact(m, deal, ours) {
+  // Agent newsletters / promos aren't a reply (Tami's "Holiday Newsletter" matched her name).
+  if ((m.labelIds || []).some((l) => ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS", "SPAM", "TRASH"].includes(l))) return false
+  if (/newsletter|unsubscribe/i.test(`${m.snippet || ""} ${header(m.payload?.headers, "Subject")}`)) return false
+  const h = m.payload?.headers
+  const own = new Set([...ours].map(normEmail))
+  const want = deal?.contact_email ? normEmail(deal.contact_email) : null
+  const wantName = String(deal?.contact_name || "").trim().toLowerCase()
+  const hit = (p) => (want && p.email === want) || (wantName && p.name === wantName)
+  const from = { email: normEmail(emailOf(header(h, "From"))), name: nameOf(header(h, "From")) }
+  if (own.has(from.email)) return [...addressList(header(h, "To")), ...addressList(header(h, "Cc"))].some(hit)
+  return hit(from)
+}
+
+/** Street number + first word of the street ("2183 nola"), to tell an agent's deals apart. */
+export function streetTag(deal) {
+  const m = /^\s*(\d+)\s+([A-Za-z]+)/.exec(deal?.address || "")
+  return m ? `${m[1]} ${m[2]}`.toLowerCase() : null
+}
+
 export function decodeSnippet(s) {
   return String(s).replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
 }

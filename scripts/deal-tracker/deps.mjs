@@ -75,6 +75,20 @@ async function gmailThread(mailbox, threadId) {
   return data
 }
 
+/** Messages matching a Gmail query (metadata only, newest 20). */
+async function gmailSearch(mailbox, q) {
+  const { gmailClient } = await import("../inbox-agent/gmail.mjs")
+  if (!gmailClients.has(mailbox)) gmailClients.set(mailbox, gmailClient(mailbox))
+  const gmail = await gmailClients.get(mailbox)
+  const { data } = await gmail.users.messages.list({ userId: "me", q, maxResults: 20 })
+  const out = []
+  for (const { id } of data.messages || []) {
+    const { data: m } = await gmail.users.messages.get({ userId: "me", id, format: "metadata", metadataHeaders: ["From", "To", "Cc", "Subject", "Date"] })
+    out.push(m)
+  }
+  return out
+}
+
 async function complete(args) {
   const llm = await import("../inbox-agent/llm.mjs")
   return llm.complete(args)
@@ -90,6 +104,7 @@ export function realDeps() {
     ops: (text) => opsSend(text),
     fetch: (...a) => fetch(...a),
     gmailThread,
+    gmailSearch,
     complete,
     now: () => new Date(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
