@@ -5,7 +5,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { cn } from "@/lib/utils"
 import {
-  Home, LayoutGrid, Phone, Users, Megaphone, Zap, Gauge, Folder, HeartPulse, Lightbulb, Dumbbell, MoreHorizontal, X,
+  Home, LayoutGrid, Phone, Users, Megaphone, Zap, Gauge, Folder, HeartPulse, Lightbulb, MoreHorizontal, X,
   type LucideIcon,
 } from "lucide-react"
 
@@ -63,7 +63,6 @@ const moreItems: NavItem[] = [
   { href: "/projects", label: "Projects", icon: Folder },
   { href: "/health", label: "Health", icon: HeartPulse },
   { href: "/hopper", label: "The Hopper", icon: Lightbulb },
-  { href: "/physiq/gym-tracker", label: "Gym tracker", icon: Dumbbell },
 ]
 
 function isActive(pathname: string, href: string): boolean {
