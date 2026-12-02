@@ -257,13 +257,31 @@ async function restoreDrill(dest = [...args].find((a) => !a.startsWith("--")) ||
     const sha = await sha256(out)
     if (sha === m.sha) ok++; else bad.push(rel)
   }
-  const bundleOk = sh(`git bundle verify '${path.join(dest, "repos/projects.bundle")}' 2>&1 | tail -1`)
-  console.log(`restore drill → ${dest}: ${ok} files verified, ${bad.length} mismatched ${bad.length ? bad.join(", ") : ""}\nbundle: ${bundleOk}`)
-  return { ok, bad, bundleOk, bundleGood: /is okay/.test(bundleOk) }
+  // `git bundle verify` must run inside a repository (launchd's cwd isn't one), and git 2.50 no longer ends
+  // with "… is okay" — so verify from a throwaway empty repo and trust the exit code, not the wording.
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "bundle-verify-"))
+  let bundleOk, bundleGood
+  try {
+    sh(`git init -q '${scratch}'`)
+    bundleOk = sh(`git -C '${scratch}' bundle verify '${path.join(dest, "repos/projects.bundle")}' 2>&1`).split("\n").slice(-2).join(" ")
+    bundleGood = true
+  } catch (e) {
+    bundleOk = String(e.stdout || e.stderr || e.message || e).trim().split("\n").slice(-2).join(" ")
+    bundleGood = false
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+  console.log(`restore drill → ${dest}: ${ok} files verified, ${bad.length} mismatched ${bad.length ? bad.join(", ") : ""}\nbundle: ${bundleGood ? "ok" : "NOT ok"} (${bundleOk})`)
+  return { ok, bad, bundleOk, bundleGood }
 }
 
 // Monthly restore test (1st of the month, after the nightly run): silent when it passes, 🔴 when it doesn't.
+// Runs once per month: every backup run on the 1st (nightly + each wrap-check) used to repeat it and re-alert.
+const RESTORE_TEST_MARK = path.join(STATE_DIR, "restore-test-month.txt")
 async function monthlyRestoreTest() {
+  const month = new Date().toISOString().slice(0, 7)
+  if (!args.has("--restore-test") && fs.existsSync(RESTORE_TEST_MARK) && fs.readFileSync(RESTORE_TEST_MARK, "utf8").trim() === month) return
+  fs.writeFileSync(RESTORE_TEST_MARK, month)
   const dest = fs.mkdtempSync(path.join(os.tmpdir(), "mini-restore-test-"))
   try {
     const r = await restoreDrill(dest)
@@ -278,7 +296,7 @@ async function monthlyRestoreTest() {
 
 const run = args.has("--restore-drill")
   ? restoreDrill().then((r) => { if (r.bad.length || !r.bundleGood) process.exit(1) })
-  : main().then(async () => { if (!DRY && (new Date().getDate() === 1 || args.has("--restore-test"))) await monthlyRestoreTest() })
+  : main().then(async () => { if (!DRY && !args.has("--status") && (new Date().getDate() === 1 || args.has("--restore-test"))) await monthlyRestoreTest() })
 run.catch(async (e) => {
   console.error("backup failed:", e)
   if (!DRY) await sendTelegram(`🔴 <b>Mac mini backup failed</b>: ${String(e.message || e).slice(0, 300)}`)
