@@ -559,9 +559,9 @@ function leadPhoneFromAlert(text: string): string | null {
 // predates telegram_alert_subjects, read from the alert's text.
 async function legacyRelationshipSubject(text: string): Promise<AlertSubject | null> {
   const sb = getLeadsClient()
-  if (/Office line (text|call)/i.test(text)) {
+  if (/(Office|Business card) line (text|call)/i.test(text)) {
     const { officeAlertContact } = await import("@/lib/office-reply")
-    const c = await officeAlertContact(sb, text.replace(/Office line call/i, "Office line text"))
+    const c = await officeAlertContact(sb, text.replace(/(Office|Business card) line call/i, "Business card line text"))
     return c ? { kind: "relationship", relationshipId: c.rel.id, phone: c.to, line: "office" } : null
   }
   if (/Agents line/i.test(text)) {
@@ -1601,7 +1601,7 @@ export async function POST(request: Request) {
   // reply goes back out on the office line they texted, logged as a
   // relationship touch — never the lead-line path below (650 line + a leads
   // row). Not a Relationships contact → falls through unchanged.
-  if (/Office line text/i.test(repliedText)) {
+  if (/(Office|Business card) line text/i.test(repliedText)) {
     const { replyToOfficeLineText, officeReplyMessage } = await import("@/lib/office-reply")
     const office = await replyToOfficeLineText(getLeadsClient(), repliedText, body)
     if (office.handled) {

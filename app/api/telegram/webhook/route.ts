@@ -134,7 +134,7 @@ export async function POST(request: Request) {
   // Office-line text alerts for a Relationships contact (2026-10-26): reply
   // goes back out on the office line they texted, as a relationship touch —
   // never sendLeadSms (650 line + a leads row). Not a contact → falls through.
-  if (/Office line text/i.test(repliedText)) {
+  if (/(Office|Business card) line text/i.test(repliedText)) {
     const { replyToOfficeLineText, officeReplyMessage } = await import("@/lib/office-reply")
     const office = await replyToOfficeLineText(getLeadsClient(), repliedText, replyBody)
     if (office.handled) {

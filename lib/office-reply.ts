@@ -23,7 +23,7 @@ export type OfficeReplyResult =
 export type Rel = { id: string; name: string | null; status: string | null; tier: string | null; category: string | null }
 
 export async function replyToOfficeLineText(sb: SupabaseClient, repliedText: string, body: string): Promise<OfficeReplyResult> {
-  if (!/Office line text/i.test(repliedText)) return { handled: false }
+  if (!/(Office|Business card) line text/i.test(repliedText)) return { handled: false }
   const raw = repliedText.match(/\+\d{10,15}/)?.[0]
   const to = raw ? normalizeE164(raw) : null
   if (!to) return { handled: false }
@@ -44,7 +44,7 @@ export async function replyToOfficeLineText(sb: SupabaseClient, repliedText: str
 // The contact on a "💬 Office line text" alert: the first +1… in it (their
 // main number when the card was matched by a signed number) and the card.
 export async function officeAlertContact(sb: SupabaseClient, repliedText: string): Promise<{ to: string; rel: Rel } | null> {
-  if (!/Office line text/i.test(repliedText)) return null
+  if (!/(Office|Business card) line text/i.test(repliedText)) return null
   const raw = repliedText.match(/\+\d{10,15}/)?.[0]
   const to = raw ? normalizeE164(raw) : null
   if (!to) return null

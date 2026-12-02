@@ -176,7 +176,7 @@ export async function POST(request: Request) {
       const who = await resolveOfficeCaller(sb, callerPhone)
       if (who.kind === "relationship") {
         const touchId = await openInboundCallTouch(sb, who, callSid)
-        await sendTelegramAlert(`📲 Office line call — ${describeContact(who)} — ${callerPhone}`, {
+        await sendTelegramAlert(`📲 Business card line call — ${describeContact(who)} — ${callerPhone}`, {
           about: { kind: "relationship", relationshipId: who.id, phone: callerPhone, line: "office" },
         })
         if (touchId) {

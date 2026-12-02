@@ -97,6 +97,16 @@ const CODE_PHRASES: RegExp[] = [
   /\bcode\s+de\s+(confirmation|v[ée]rification|s[ée]curit[ée])\b/i,
   /\bcodice\s+di\s+(verifica|conferma|sicurezza)\b/i,
 ]
+// An automated "tap to verify your phone" LINK text (2026-12-02: HomeLight's
+// "Tap to verify your phone and access disclosures for 2183 Nola Drive: <link>"
+// became a Relationships card + a Telegram alert). No code, just a link.
+export function isVerificationLinkText(body: string): boolean {
+  const text = body.trim()
+  if (!text || text.length > 300) return false
+  if (!/https?:\/\/\S+/i.test(text)) return false
+  return /\b(tap|click)\s+(here\s+)?to\s+(verify|confirm)\b|\b(verify|confirm)\s+(your\s+)?(phone|number|mobile|cell|email|account|identity)\b/i.test(text)
+}
+
 export function isVerificationCodeText(body: string): boolean {
   const text = body.trim()
   if (!text || text.length > 300) return false
@@ -149,7 +159,7 @@ export async function resolveOfficeCaller(sb: SupabaseClient, phone: string, bod
     }
     // 4. Nobody. A stranger's login code (a Facebook / Google code sent to
     //    our number by mistake, 2026-11-27) is not a contact — drop it.
-    if (body && isVerificationCodeText(body)) return { kind: "ignore" }
+    if (body && (isVerificationCodeText(body) || isVerificationLinkText(body))) return { kind: "ignore" }
     // 5. Nobody — create the Relationships contact.
     return await createRelationshipForCaller(sb, phone)
   } catch (e) {

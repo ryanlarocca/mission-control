@@ -108,7 +108,7 @@ export async function POST(request: Request) {
         const header = who.signedAs
           ? `${describeContact(who)} — ${who.signedAs}\n(texted from ${formatUsPhone(from)} — the number they signed with is on this card, so I added this one to it)`
           : `${describeContact(who)} — ${from}`
-        await sendTelegramAlert(`💬 Office line text — ${header}\n"${escaped}"`, {
+        await sendTelegramAlert(`💬 Business card line text — ${header}\n"${escaped}"`, {
           about: { kind: "relationship", relationshipId: who.id, phone: who.signedAs ?? from, line: "office" },
         })
         return new NextResponse(EMPTY_TWIML, { headers: { "Content-Type": "text/xml" } })

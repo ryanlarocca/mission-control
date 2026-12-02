@@ -185,3 +185,16 @@ describe("isVerificationCodeText", () => {
     ]) expect(isVerificationCodeText(t), t).toBe(false)
   })
 })
+
+describe("verification LINK texts (HomeLight 2026-12-02)", () => {
+  it("drops 'tap to verify your phone' + link", async () => {
+    const { isVerificationLinkText } = await import("../lib/office-inbound")
+    expect(isVerificationLinkText("HomeLight Listing Management: Tap to verify your phone and access disclosures for 2183 Nola Drive: https://disclosures.io/s/MktE9pqsyHui")).toBe(true)
+    expect(isVerificationLinkText("Confirm your number: https://x.co/abc")).toBe(true)
+  })
+  it("keeps real people", async () => {
+    const { isVerificationLinkText } = await import("../lib/office-inbound")
+    expect(isVerificationLinkText("Hey Ryan, here's the listing https://zillow.com/x — can you verify the square footage?")).toBe(false)
+    expect(isVerificationLinkText("Can you verify your phone number for me so I can text you?")).toBe(false)
+  })
+})
