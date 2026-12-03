@@ -195,6 +195,9 @@ export function ZipCutTab() {
   const target = listParams.arm_a_target
   const armB = listParams.arm_b_count
   const diff = target != null ? armA.all.kept - target : null
+  // A list with no Arm A pool (every campaign after NOO Q4 2026) is one letter per owner:
+  // no Arm A toggle, and the counts are letters.
+  const hasArmA = zips.some(z => z.arm_a_hist)
   const gridCols = mode === "armA" ? "grid-cols-[28px_60px_1fr_60px_56px_48px]" : "grid-cols-[28px_60px_1fr_56px_52px_52px]"
 
   return (
@@ -204,23 +207,26 @@ export function ZipCutTab() {
           <h1 className="text-base font-semibold text-zinc-100">
             {mode === "cut" ? "Zip cut" : "Arm A sizing"} — {campaign?.name ?? ""}
           </h1>
-          <div className="flex rounded-full border border-zinc-700 overflow-hidden text-[11px]">
-            {(["cut", "armA"] as Mode[]).map(m => (
-              <button
-                key={m}
-                onClick={() => setMode(m)}
-                className={`px-2.5 py-1 ${mode === m ? "bg-zinc-100 text-zinc-900" : "text-zinc-300"}`}
-              >
-                {m === "cut" ? "Zip cut" : "Arm A"}
-              </button>
-            ))}
-          </div>
+          {hasArmA && (
+            <div className="flex rounded-full border border-zinc-700 overflow-hidden text-[11px]">
+              {(["cut", "armA"] as Mode[]).map(m => (
+                <button
+                  key={m}
+                  onClick={() => setMode(m)}
+                  className={`px-2.5 py-1 ${mode === m ? "bg-zinc-100 text-zinc-900" : "text-zinc-300"}`}
+                >
+                  {m === "cut" ? "Zip cut" : "Arm A"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {mode === "cut" ? (
           <>
             <p className="text-[11px] text-zinc-500 mt-0.5">
-              Tap a row to drop that zip from the whole list. Saves instantly. Counts are rows in the cleaned list (before dedupe).
+              Tap a row to drop that zip from the whole list. Saves instantly.{" "}
+              {hasArmA ? "Counts are rows in the cleaned list (before dedupe)." : "Counts are letters (one per owner)."}
             </p>
             <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
               <span className="px-2 py-1 rounded bg-zinc-800 text-zinc-200">
@@ -298,7 +304,7 @@ export function ZipCutTab() {
           <span>City</span>
           {mode === "cut" ? (
             <>
-              <span className="text-right">Rows</span>
+              <span className="text-right">{hasArmA ? "Rows" : "Letters"}</span>
               <span className="text-right">Built</span>
               <span className="text-right">Yrs</span>
             </>
