@@ -527,3 +527,27 @@ describe("owed rule", () => {
     expect(owedDue({ ...d, owed_reminded_on: "2026-12-01" }, "2026-12-01")).toBe(false)
   })
 })
+
+describe("trackedDealFor — an email about a tracked deal is never a new lead (2026-12-02 Nola)", () => {
+  const nola = { id: "n", address: "2183 Nola Dr, San Jose, CA", contact_email: "tami.lantis@compass.com", contact_name: "Tami Lantis", state: "their_move" }
+  const other = { id: "o", address: "5764 Halleck Dr, San Jose", contact_email: "michelle@ctt.com", contact_name: "Michelle Santiago", state: "your_move" }
+  const deals = [other, nola]
+
+  it("HomeLight packet email naming the street matches the deal", () => {
+    const hit = sourcesMod.trackedDealFor({ fromEmail: "no-reply@homelight.com", fromName: "HomeLight", subject: "2183 Nola Drive: Tami Lantis shared access to the property info packet", text: "", dealAddress: "2183 Nola Drive, San Jose, CA" }, deals)
+    expect(hit?.id).toBe("n")
+  })
+
+  it("the deal's contact with no other property named matches", () => {
+    expect(sourcesMod.trackedDealFor({ fromEmail: "tamilantis@compass.com", fromName: "Tami Lantis", subject: "Disclosures", text: "here you go", dealAddress: "" }, deals)?.id).toBe("n")
+  })
+
+  it("the same agent pitching a different property is still screened", () => {
+    expect(sourcesMod.trackedDealFor({ fromEmail: "tami.lantis@compass.com", fromName: "Tami Lantis", subject: "New listing", text: "", dealAddress: "88 Elm St, Campbell" }, deals)).toBeNull()
+  })
+
+  it("a different house number on the same street doesn't match", () => {
+    expect(sourcesMod.trackedDealFor({ fromEmail: "x@y.com", subject: "12183 Nola Dr for sale", text: "", dealAddress: "12183 Nola Dr" }, deals)).toBeNull()
+    expect(sourcesMod.trackedDealFor({ fromEmail: "x@y.com", subject: "2185 Nola Dr", text: "", dealAddress: "2185 Nola Dr" }, deals)).toBeNull()
+  })
+})

@@ -175,3 +175,28 @@ export function touchesToMessages(rows, deal) {
   }
   return out.filter((m) => m.at)
 }
+
+/**
+ * The active tracked deal an inbound email is about, or null. 2026-12-02: Jamie's HomeLight
+ * "shared the property packet" emails for 2183 Nola (a deal we're already working, offer going
+ * in) were screened as a new "Direct lead" in Telegram. A deal we track is never a new lead.
+ * Match: the deal's street ("2183 nola") is in the email's property address, subject or text;
+ * or the sender is the deal's contact and the email names no other property.
+ */
+export function trackedDealFor(email, deals) {
+  const from = normEmail(email?.fromEmail)
+  const fromName = String(email?.fromName || "").trim().toLowerCase()
+  const addr = String(email?.dealAddress || "")
+  const hay = `${addr} ${email?.subject || ""} ${String(email?.text || "").slice(0, 4000)}`.toLowerCase()
+  for (const d of deals || []) {
+    const tag = streetTag(d)
+    if (tag) {
+      const [num, word] = tag.split(" ")
+      if (new RegExp(`(^|\\D)${num}\\s+${word}\\b`).test(hay)) return d
+    }
+    const isContact = (d.contact_email && from && normEmail(d.contact_email) === from) ||
+      (d.contact_name && fromName && String(d.contact_name).trim().toLowerCase() === fromName)
+    if (isContact && !addr.trim()) return d
+  }
+  return null
+}

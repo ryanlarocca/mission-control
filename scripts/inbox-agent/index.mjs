@@ -90,6 +90,7 @@ import { LOOP_ACTIVE_STATUSES, LOOP_KEY_WINDOW_MS, SENT_LOOKBACK_DAYS, answeredB
 import { applyEventDecisions, eventBrief, postEventCards, scanEvents } from "./events-run.mjs"
 import { bounceBriefLines, clearBounceQueue, syncCards } from "./cards.mjs"
 import { isLeadSender, syncLeadMail } from "./leadmail.mjs"
+import { trackedDealFor } from "../deal-tracker/sources.mjs"
 import { watchPartners } from "./partners.mjs"
 import { applyRegistryEvent, closingDateFor, cycleRegistryOn, isListingAgreementName, shortAddress, zipFrom } from "../market-cycle/registry.mjs"
 
@@ -2313,7 +2314,9 @@ async function handleMessage(ctx, msg) {
   // 2026-11-17: an email from a lead (or on a lead's thread) gets the lead card's
   // alert from the lead email sync — one email, one alert — so no deal screen card.
   if (cls.deal && (kind === "deal_lead" || kind === "broker_blast" || cls.deal.tier)) {
-    if (!flag("no-leads") && (await isLeadSender(ctx, msg))) log(`deal screen skipped: ${msg.from.email} is a lead — the lead email sync posts the alert`)
+    const tracked = await trackedDealOf(msg, cls)
+    if (tracked) log(`deal screen skipped: about ${tracked.address}, a deal already in the tracker`)
+    else if (!flag("no-leads") && (await isLeadSender(ctx, msg))) log(`deal screen skipped: ${msg.from.email} is a lead — the lead email sync posts the alert`)
     else await screenDeal(ctx, msg, cls, pdfDocs)
   }
 }
@@ -2498,6 +2501,23 @@ async function resolveByCompletion(ctx, event, msg) {
 }
 
 // ------------------------------------------------------------------ deals
+// 2026-12-02: an email about a deal already in the deal tracker (Nola's HomeLight packet emails)
+// is not a new lead — no "Direct lead" screen. Active deals are cached for a minute.
+let trackedDealsCache = { at: 0, rows: [] }
+async function trackedDealOf(msg, cls) {
+  try {
+    if (Date.now() - trackedDealsCache.at > 60_000) {
+      const { data, error } = await sb().from("tracked_deals").select("id,address,contact_email,contact_name,state").in("state", ["your_move", "their_move", "paused"]).limit(1000)
+      if (error) throw error
+      trackedDealsCache = { at: Date.now(), rows: data || [] }
+    }
+    return trackedDealFor({ fromEmail: msg.from?.email, fromName: msg.from?.name, subject: msg.subject, text: msg.text, dealAddress: cls?.deal?.address }, trackedDealsCache.rows)
+  } catch (e) {
+    warn("tracked deal check:", e.message)
+    return null
+  }
+}
+
 async function screenDeal(ctx, msg, cls, pdfDocs) {
   const tier = cls.deal.tier || (cls.kind === "deal_lead" ? "direct" : "blast")
   const blob = `${msg.subject}\n${msg.text}\n${cls.deal.address || ""}\n${cls.deal.notes || ""}\n${(cls.attachments || []).map((a) => a.description).join("\n")}`
@@ -2590,7 +2610,7 @@ async function seedInterview(ctx) {
       })
     }
     // Direct leads also get their screen during the interview, as a preview.
-    if (cls?.deal && cls.deal.tier === "direct") {
+    if (cls?.deal && cls.deal.tier === "direct" && !(await trackedDealOf(msg, cls))) {
       const pdfs = []
       for (const att of relevantAttachments(msg, cls).filter((a) => /pdf$/i.test(a.mime))) pdfs.push({ kind: "pdf", data: await getAttachmentBytes(ctx.gmail, msg.id, att.attachmentId), mime: att.mime, name: att.filename })
       await screenDeal(ctx, msg, cls, pdfs)
