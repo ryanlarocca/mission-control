@@ -27,6 +27,7 @@
     "jsqr": "^1.4.0",
     "libphonenumber-js": "^1.13.3",
     "lucide-react": "^1.7.0",
+    "maplibre-gl": "^5.24.1",
     "next": "14.2.35",
     "pdf-lib": "^1.17.1",
     "pngjs": "^7.0.0",

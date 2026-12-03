@@ -1,13 +1,15 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { useSearchParams } from "next/navigation"
 import type { CampaignZip, CampaignListParams } from "@/app/api/campaigns/[id]/zips/route"
 
 // Direct-mail list-build picker, two modes:
 //  • Zip cut — one row per site zip, grouped by county, biggest first. Tapping
 //    a row flips `exclude` (list-wide removal, Step 6). Running totals show what
-//    the list looks like after the cut.
+//    the list looks like after the cut. Two views of the same rows: a map
+//    (ZipCutMap — tap the zip itself) and the list.
 //  • Arm A — size Arm A on the no-signal pool: set a tenure floor, see the
 //    running Arm A count by zip, tap a zip to trim it from Arm A ONLY (those
 //    rows stay in the file as arm = none; not an exclusion). Step 9 reads the
@@ -15,6 +17,13 @@ import type { CampaignZip, CampaignListParams } from "@/app/api/campaigns/[id]/z
 
 type Campaign = { id: string; name: string }
 type Mode = "cut" | "armA"
+type View = "map" | "list"
+
+// The map library is heavy and browser-only: load it when the map view opens.
+const ZipCutMap = dynamic(() => import("./ZipCutMap").then(m => m.ZipCutMap), {
+  ssr: false,
+  loading: () => <div className="p-4 text-sm text-zinc-500">Loading the map…</div>,
+})
 
 /** Pool rows in a zip with tenure ≥ floor (hist keys are half-year floors). */
 function poolAtFloor(hist: Record<string, number> | null, floor: number): number {
@@ -31,6 +40,7 @@ export function ZipCutTab() {
   const params = useSearchParams()
   const campaignParam = params.get("campaign")
   const [mode, setMode] = useState<Mode>(params.get("mode") === "armA" ? "armA" : "cut")
+  const [view, setView] = useState<View>(params.get("view") === "list" ? "list" : "map")
   const [campaign, setCampaign] = useState<Campaign | null>(null)
   const [zips, setZips] = useState<CampaignZip[]>([])
   const [listParams, setListParams] = useState<CampaignListParams>({ arm_a_tenure_floor: null, arm_a_target: null, arm_b_count: null })
@@ -106,6 +116,17 @@ export function ZipCutTab() {
       }
     },
     [campaign]
+  )
+
+  // Map tap: drop the whole zip. A zip that sits in two counties has two rows —
+  // both go, and when both are already out the tap puts both back.
+  const flipZip = useCallback(
+    (zip: string) => {
+      const rows = zips.filter(z => z.zip === zip)
+      const next = !rows.every(r => r.exclude)
+      for (const r of rows) if (r.exclude !== next) void flip(r, "exclude")
+    },
+    [zips, flip]
   )
 
   // Floor: update the count instantly, save 400 ms after the last change.
@@ -199,14 +220,28 @@ export function ZipCutTab() {
   // no Arm A toggle, and the counts are letters.
   const hasArmA = zips.some(z => z.arm_a_hist)
   const gridCols = mode === "armA" ? "grid-cols-[28px_60px_1fr_60px_56px_48px]" : "grid-cols-[28px_60px_1fr_56px_52px_52px]"
+  const onMap = mode === "cut" && view === "map"
 
   return (
-    <div className="p-3 sm:p-4 max-w-3xl mx-auto space-y-3">
+    <div className={`p-3 sm:p-4 mx-auto space-y-3 ${onMap ? "max-w-6xl" : "max-w-3xl"}`}>
       <div className="sticky top-0 z-10 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 pb-2 -mx-3 px-3 sm:-mx-4 sm:px-4">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-base font-semibold text-zinc-100">
+          <h1 className={`text-base font-semibold text-zinc-100 min-w-0 ${onMap ? "truncate" : ""}`}>
             {mode === "cut" ? "Zip cut" : "Arm A sizing"} — {campaign?.name ?? ""}
           </h1>
+          {mode === "cut" && (
+            <div className="flex shrink-0 rounded-full border border-zinc-700 overflow-hidden text-[11px]">
+              {(["map", "list"] as View[]).map(v => (
+                <button
+                  key={v}
+                  onClick={() => setView(v)}
+                  className={`px-3 py-1 ${view === v ? "bg-zinc-100 text-zinc-900" : "text-zinc-300"}`}
+                >
+                  {v === "map" ? "Map" : "List"}
+                </button>
+              ))}
+            </div>
+          )}
           {hasArmA && (
             <div className="flex rounded-full border border-zinc-700 overflow-hidden text-[11px]">
               {(["cut", "armA"] as Mode[]).map(m => (
@@ -224,20 +259,26 @@ export function ZipCutTab() {
 
         {mode === "cut" ? (
           <>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              Tap a row to drop that zip from the whole list. Saves instantly.{" "}
-              {hasArmA ? "Counts are rows in the cleaned list (before dedupe)." : "Counts are letters (one per owner)."}
-            </p>
+            {/* The map says how to use it in its own strip — every line saved here is map height on a phone. */}
+            {!onMap && (
+              <p className="text-[11px] text-zinc-500 mt-0.5">
+                Tap a row to drop that zip from the whole list. Saves instantly.{" "}
+                {hasArmA ? "Counts are rows in the cleaned list (before dedupe)." : "Counts are letters (one per owner)."}
+              </p>
+            )}
             <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
-              <span className="px-2 py-1 rounded bg-zinc-800 text-zinc-200">
-                Keeping <b className="text-emerald-300">{totals.all.kept.toLocaleString()}</b> of {totals.all.rows.toLocaleString()} ·{" "}
-                {totals.all.excluded} of {totals.all.zips} zips dropped
+              <span className={`px-2 py-1 rounded bg-zinc-800 text-zinc-200 ${onMap ? "text-[12px]" : ""}`}>
+                Keeping <b className="text-emerald-300">{totals.all.kept.toLocaleString()}</b> of {totals.all.rows.toLocaleString()}
+                {onMap ? (hasArmA ? " rows" : " letters") : ""} · {totals.all.excluded}
+                {onMap ? (totals.all.excluded === 1 ? " zip" : " zips") : ` of ${totals.all.zips} zips`} dropped
               </span>
-              {counties.map(c => (
-                <span key={c} className="px-2 py-1 rounded bg-zinc-900 text-zinc-400">
-                  {c}: <b className="text-zinc-200">{totals.per[c].kept.toLocaleString()}</b> / {totals.per[c].rows.toLocaleString()}
-                </span>
-              ))}
+              {/* On the map the county buttons below carry these counts — one row less above the map. */}
+              {!onMap &&
+                counties.map(c => (
+                  <span key={c} className="px-2 py-1 rounded bg-zinc-900 text-zinc-400">
+                    {c}: <b className="text-zinc-200">{totals.per[c].kept.toLocaleString()}</b> / {totals.per[c].rows.toLocaleString()}
+                  </span>
+                ))}
             </div>
           </>
         ) : (
@@ -281,23 +322,28 @@ export function ZipCutTab() {
           </>
         )}
 
-        <div className="mt-2 flex gap-1.5 text-[11px]">
+        <div className={`mt-2 flex gap-1.5 text-[11px] ${onMap ? "overflow-x-auto whitespace-nowrap" : "flex-wrap"}`}>
           {["all", ...counties].map(c => (
             <button
               key={c}
               onClick={() => setCountyFilter(c)}
-              className={`px-2.5 py-1 rounded-full border ${
+              className={`shrink-0 px-2.5 py-1 rounded-full border ${
                 countyFilter === c ? "bg-zinc-100 text-zinc-900 border-zinc-100" : "border-zinc-700 text-zinc-300"
               }`}
             >
-              {c === "all" ? "All counties" : c}
+              {c === "all" ? (onMap ? "All" : "All counties") : c}
+              {onMap && c !== "all" && <b className="ml-1 tabular-nums">{totals.per[c].kept.toLocaleString()}</b>}
             </button>
           ))}
         </div>
         {error && <div className="mt-2 text-[11px] text-red-300">{error}</div>}
       </div>
 
-      <div className="rounded-md border border-zinc-800 overflow-hidden">
+      {onMap && (
+        <ZipCutMap zips={zips} saving={saving} county={countyFilter} onFlipZip={flipZip} onFlipRow={z => void flip(z, "exclude")} />
+      )}
+
+      <div className={`rounded-md border border-zinc-800 overflow-hidden ${onMap ? "hidden" : ""}`}>
         <div className={`grid ${gridCols} gap-2 px-3 py-1.5 text-[10px] uppercase tracking-wider text-zinc-500 bg-zinc-900/60`}>
           <span />
           <span>Zip</span>
