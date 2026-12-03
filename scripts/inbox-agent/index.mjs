@@ -74,7 +74,7 @@ import {
 } from "./env.mjs"
 import { addLabel, getAttachmentBytes, getMessage, gmailClient, listMessageIds, sentSince } from "./gmail.mjs"
 import { childFolderByPrefix, downloadFile, driveClient, findExtraRoots, findFileByName, findRoot, folderPathOf, folderTree, getFile, listChildren, moveFile, propertyFolders, renameFile, resolvePath, updateFileContent, uploadFile, walkFolder } from "./drive.mjs"
-import { esc, tgClearButtons, tgEditText, tgSend, tgSendDocument } from "./telegram.mjs"
+import { esc, opsSend, tgClearButtons, tgEditText, tgSend, tgSendDocument } from "./telegram.mjs"
 import { advisorSummary, fixRlsDisabled, isSupabaseSecurityAlert } from "./supabase-advisor.mjs"
 import {
   CLASSIFY_SYSTEM, FILING_SYSTEM, RULES_SYSTEM, SCREEN_SYSTEM, SONNET, VERIFY_SYSTEM,
@@ -2871,8 +2871,28 @@ async function status() {
   console.log(JSON.stringify({ agent: await getSetting("agent"), rules: { ...(await getSetting("rules")), md: undefined }, drive: { ...(await getSetting("drive")), tree_cache: undefined }, counts }, null, 2))
 }
 
+// A database or network hiccup (Supabase 522 page, timeout, 5xx) is not a Drive setup problem.
+// 12-3: one 2:34 AM Supabase timeout posted the whole Cloudflare error page + the Drive setup steps.
+// Those blips clear on the next pass; say something only if it lasts 30+ minutes, one short line.
+const TRANSIENT_ERR = /inbox_settings|<!DOCTYPE|<html|\b5\d\d\b|timed? ?out|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|socket hang up/i
 async function alertDriveOnce(ctx) {
-  if (!ctx.driveErr) return
+  if (!ctx.driveErr) {
+    const s = await getSetting("drive").catch(() => ({}))
+    if (s?.transient_since && !DRY) await setSetting("drive", { transient_since: null }).catch(() => {})
+    return
+  }
+  if (TRANSIENT_ERR.test(ctx.driveErr)) {
+    const s = await getSetting("drive").catch(() => null)
+    if (!s) return // database itself unreachable; next pass retries
+    const now = Date.now()
+    if (!s.transient_since) { if (!DRY) await setSetting("drive", { transient_since: new Date(now).toISOString() }).catch(() => {}); return }
+    const mins = Math.round((now - Date.parse(s.transient_since)) / 60000)
+    const { date } = ptParts()
+    if (mins < 30 || s.transient_alerted_date === date) return
+    await opsSend(`⚠️ Inbox agent: database/Google connection failing for ${mins} min (${esc(String(ctx.driveErr).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").slice(0, 120))}). Filing waits; it retries every 5 min.`, { dryRun: DRY })
+    if (!DRY) await setSetting("drive", { transient_alerted_date: date }).catch(() => {})
+    return
+  }
   const s = await getSetting("drive")
   const { date } = ptParts()
   if (s.alerted_date === date && s.alerted_error === ctx.driveErr) return
