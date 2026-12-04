@@ -1,15 +1,13 @@
 import { NextRequest } from "next/server"
-import { getLeadsClient, normalizeE164, sendTelegramAlert } from "@/lib/leads"
+import { getLeadsClient, sendTelegramAlert } from "@/lib/leads"
 import { dncListFields } from "@/lib/dnc"
 import { linkMailRecordToCluster, type MailMatchMethod } from "@/lib/mailMatch"
-import { escHtml } from "@/lib/scan"
-import type { IncomingEvent, ScanRecord } from "@/lib/scan"
+import { displayPhone, escHtml, letterFormLines, letterVersion } from "@/lib/scan"
+import type { LetterForm, ScanPageSettings, ScanRecord } from "@/lib/scan"
 import type { ScanEffects } from "@/lib/scanServer"
 
 // The live side effects behind /api/scan/event and /api/scan/sweep (not a
 // route: Next only serves route.ts files).
-
-const OPTION_WORDS: Record<string, string> = { number: "asked for a number", curious: "just curious" }
 
 // The owner scanned the QR code printed on their own letter: a strong link
 // (lib/mailMatch MailMatchMethod, lib/mailCredit STRONG_LINK_METHODS).
@@ -23,7 +21,7 @@ export function liveEffects(origin: string): ScanEffects {
     alert: (text, lead) =>
       sendTelegramAlert(text, { about: lead ? { kind: "lead", leadId: lead.id, phone: lead.caller_phone } : null }),
     addDoNotContact: addScanOptOut,
-    createLead: (record, event) => createScanLead(origin, record, event),
+    createLead: (record, form, settings) => createScanLead(origin, record, form, settings),
   }
 }
 
@@ -57,45 +55,62 @@ async function addScanOptOut(record: ScanRecord): Promise<{ ok: boolean; line: s
 }
 
 /**
- * form_submit → a website-form lead through the website form's own route
- * (dedupe, vendor screen, first text, ladder, the usual alert with the Call
- * button and reminders), linked to this letter with mail_match_method
- * 'auto_code'. Other rows of the same phone get the link too, unless one of
- * them was linked or unlinked by hand.
+ * A checked letter form (lib/scan parseLetterForm) → a website-form lead
+ * through the website form's own route (dedupe, vendor screen, the usual
+ * alert, the call ladder when there is a phone, Follow Ups for an email-only
+ * one), linked to this letter with mail_match_method 'auto_code'. The thank-
+ * you email (only when they gave an email) goes out from the letter version's
+ * own address (config/scan-page.json `email`, a send-as alias on
+ * `email_mailbox`) with that version's line. Other rows of the same phone get
+ * the link too, unless one of them was linked or unlinked by hand.
  */
-async function createScanLead(origin: string, record: ScanRecord, event: IncomingEvent): Promise<{ ok: boolean; line: string; alerted: boolean }> {
-  const d = event.detail ?? {}
-  const rawPhone = typeof d.phone === "string" ? d.phone.trim().slice(0, 40) : ""
-  const phone = normalizeE164(rawPhone)
-  if (!phone) {
-    return { ok: false, alerted: false, line: rawPhone ? `⚠️ Couldn't read the phone number "${escHtml(rawPhone)}" — no lead made.` : "⚠️ No phone number on the form — no lead made." }
-  }
+async function createScanLead(origin: string, record: ScanRecord, form: LetterForm, settings: ScanPageSettings): Promise<{ ok: boolean; line: string; alerted: boolean }> {
   const secret = process.env.WEBSITE_FORM_SECRET?.trim()
   if (!secret) return { ok: false, alerted: false, line: "⚠️ WEBSITE_FORM_SECRET isn't set — no lead made." }
-  const name = (typeof d.name === "string" && d.name.trim()) || record.printed_name || record.owner_name || "Letter page visitor"
-  const address = [record.site_address, record.site_city, ["CA", record.site_zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null
-  const option = typeof d.option === "string" ? OPTION_WORDS[d.option] ?? d.option : null
-  const note = typeof d.note === "string" ? d.note.trim().slice(0, 800) : ""
-  const message = [`From the letter's QR page${option ? ` (${option})` : ""}.`, note].filter(Boolean).join(" ")
+  const letterAddress = [record.site_address, record.site_city, ["CA", record.site_zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") || null
+  const address = form.building || letterAddress
+  const street = (form.building || record.site_address || "").split(",")[0].trim() || null
+  const version = letterVersion(record)
+  const line = (version && settings.lines[version]) || settings.lines.B || null
+  const message = letterFormLines(form, record.site_address?.trim() || null).join("\n")
 
   const { POST: websiteForm } = await import("@/app/api/leads/website-form/route")
   const res = await websiteForm(
     new NextRequest(new URL("/api/leads/website-form", origin), {
       method: "POST",
       headers: { "content-type": "application/json", "x-website-secret": secret },
-      body: JSON.stringify({ fullName: name, phone, address, about: "sell", message, smsConsent: d.sms_consent === true, mailRecordId: record.id }),
+      body: JSON.stringify({
+        fullName: form.name,
+        phone: form.phone ?? "",
+        email: form.email ?? "",
+        address,
+        about: "sell",
+        message,
+        smsConsent: false,
+        mailRecordId: record.id,
+        letter: {
+          kind: form.option,
+          street,
+          from: settings.email,
+          mailbox: settings.email_mailbox,
+          line: line ? displayPhone(line) : null,
+        },
+      }),
     })
   )
   const j = (await res.json().catch(() => ({}))) as { ok?: boolean; leadId?: string; error?: string }
+  const reach = escHtml([form.phone, form.email].filter(Boolean).join(" · "))
   if (!res.ok || !j.leadId) {
-    return { ok: false, alerted: false, line: `⚠️ The lead wasn't made (${escHtml(j.error || `HTTP ${res.status}`)}) — call them: ${escHtml(phone)}` }
+    return { ok: false, alerted: false, line: `⚠️ The lead wasn't made (${escHtml(j.error || `HTTP ${res.status}`)}) — reach them: ${escHtml(form.name)} · ${reach}` }
   }
-  try {
-    const sb = getLeadsClient()
-    const { data: sibs } = await sb.from("leads").select("mail_match_method").eq("caller_phone", phone).in("mail_match_method", ["manual", "rejected"]).limit(1)
-    if (!sibs?.length) await linkMailRecordToCluster(sb, { id: j.leadId, caller_phone: phone, email: null }, record.id, AUTO_CODE)
-  } catch (e) {
-    console.warn("[scan/event] cluster link failed:", e instanceof Error ? e.message : String(e))
+  if (form.phone) {
+    try {
+      const sb = getLeadsClient()
+      const { data: sibs } = await sb.from("leads").select("mail_match_method").eq("caller_phone", form.phone).in("mail_match_method", ["manual", "rejected"]).limit(1)
+      if (!sibs?.length) await linkMailRecordToCluster(sb, { id: j.leadId, caller_phone: form.phone, email: form.email }, record.id, AUTO_CODE)
+    } catch (e) {
+      console.warn("[scan/event] cluster link failed:", e instanceof Error ? e.message : String(e))
+    }
   }
   return { ok: true, alerted: true, line: "" }
 }

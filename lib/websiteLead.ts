@@ -236,6 +236,36 @@ export function confirmationEmail(args: { name: string | null; address: string |
   return { subject: f ? `Thanks for reaching out, ${f}` : "Thanks for reaching out", body: lines.join("\n") }
 }
 
+/**
+ * The thank-you email after the LETTER page's form (Ryan 12-4). Plain, from
+ * him, no recap of the form. Offer: "working on your cash offer… within 24
+ * hours" (he takes over by hand from there). Curious: recent sales "within a
+ * few days". Greets them by the name they typed.
+ */
+export function letterThankYouEmail(args: { name: string | null; street: string | null; kind: "number" | "curious"; line: string | null }): { subject: string; body: string } {
+  const f = firstName(args.name)
+  const street = (args.street || "").trim()
+  const about = street ? ` on ${street}` : " on your building"
+  const reach = args.line ? `just reply to this email, or call or text me at ${args.line}.` : "just reply to this email."
+  const middle = args.kind === "curious"
+    ? `Thanks for reaching out about${street ? ` ${street}` : " your building"}. I'm pulling recent sales of buildings like yours, and I'll send them over within a few days. If I have any questions before then, I'll reach out.`
+    : `Thanks for sending me the details${about}. I'm going over the information you shared, and you'll have a cash offer from me within 24 hours. If I have any questions before then, I'll reach out.`
+  return {
+    subject: args.kind === "curious"
+      ? (street ? `Recent sales near ${street}` : "Recent sales near your building")
+      : (street ? `We're working on your cash offer for ${street}` : "We're working on your cash offer"),
+    body: [`Hi ${f || "there"},`, "", middle, "", `If anything else comes to mind, ${reach}`, "", "Ryan LaRocca", "LRG Homes"].join("\n"),
+  }
+}
+
+/** Sender for an automatic email: a mailbox and, optionally, one of its send-as aliases on our own domain. */
+export interface AutoEmailSender { mailbox: string; address: string }
+export function letterSender(from: unknown, mailbox: unknown): AutoEmailSender | null {
+  const own = (s: unknown): s is string => typeof s === "string" && /^[a-z0-9._%+-]+@lrghomes\.com$/i.test(s.trim())
+  if (!own(from)) return null
+  return { mailbox: own(mailbox) ? mailbox.trim().toLowerCase() : from.trim().toLowerCase(), address: from.trim().toLowerCase() }
+}
+
 export function justTriedEmail(name: string | null): { subject: string; body: string } {
   const f = firstName(name)
   return {
@@ -278,20 +308,22 @@ export async function sendAutoText(
 
 export async function sendAutoEmail(
   sb: SupabaseClient,
-  args: { to: string; phone: string | null; name: string | null; address: string | null; subject: string; body: string; source: string | null }
+  args: { to: string; phone: string | null; name: string | null; address: string | null; subject: string; body: string; source: string | null; sender?: AutoEmailSender | null }
 ): Promise<{ ok: boolean; error?: string }> {
   if (await clusterHasDnc(sb, { caller_phone: args.phone, email: args.to })) return { ok: false, error: "DNC" }
+  const mailbox = args.sender?.mailbox ?? WEBSITE_MAILBOX
+  const fromLine = args.sender ? `Ryan LaRocca <${args.sender.address}>` : `Ryan LaRocca | LRG Homes <${WEBSITE_MAILBOX}>`
   try {
     const raw = Buffer.from([
       `To: ${args.to}`,
-      `From: Ryan LaRocca | LRG Homes <${WEBSITE_MAILBOX}>`,
+      `From: ${fromLine}`,
       `Subject: ${encodeEmailHeader(args.subject)}`,
       "MIME-Version: 1.0",
       "Content-Type: text/plain; charset=UTF-8",
       "",
       args.body,
     ].join("\r\n")).toString("base64url")
-    await getGmailClient(WEBSITE_MAILBOX).users.messages.send({ userId: "me", requestBody: { raw } })
+    await getGmailClient(mailbox).users.messages.send({ userId: "me", requestBody: { raw } })
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
