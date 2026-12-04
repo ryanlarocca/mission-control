@@ -192,7 +192,7 @@ describe("destination — Staging is a standard property subfolder; the whitelis
     expect(vendorPropertyFolder({ rule: STYLEME, docType: "staging_invoice", property: null })).toBeNull()
     expect(subfolderFor("staging_proposal", null)).toBe("Staging")
     expect(subfolderFor("staging_invoice", null)).toBe("Staging")
-    expect(PROPERTY_SUBFOLDERS).toEqual(["Purchase & Sale", "Disclosures", "Inspections", "Title & Escrow", "Loan & Insurance", "Construction", "Staging", "Photos"])
+    expect(PROPERTY_SUBFOLDERS).toEqual(["Purchase & Sale", "Disclosures", "Inspections", "Title & Escrow", "Closing", "Loan & Insurance", "Construction", "Staging", "Photos"])
   })
   it("regression: a staging_invoice-looking PDF from a random sender is still ignored; the types reach filing only through the vendor rule", () => {
     const t = refineDocType("StyleMe invoice 080223VA.pdf", "invoice", "someone@example.com", "StyleMe Home Staging, LLC sent you an invoice (080223VA)")

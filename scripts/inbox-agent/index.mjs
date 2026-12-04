@@ -24,7 +24,12 @@
 //                        into Properties/<address>/Photos/{MLS,Print}
 //                        (briefs/BRIEF_INBOX_MEDIA_DELIVERY_2026-10-15.md);
 //                        HomeSentry inspection reports behind a tapinspect
-//                        share link park as awaiting_payment until released.
+//                        share link park as awaiting_payment until released;
+//                        Chicago Title's inHere notices (Zix, no attachment) are
+//                        pulled from the portal by a normally launched Chrome
+//                        (fetch/inhere.mjs) and escrow's signed package is filed
+//                        as a closing package in Properties/<street>/Closing with
+//                        its settlement statement split out (closing.mjs).
 //   2b'. watchPartners — partners@lrghomes.com (alias on ryan@, 'Partners' label, skips the
 //                        inbox) → one Telegram line per message (partners.mjs).
 //   2c. scanEvents     — networking-event watcher: new mail on ryan@ + the personal
@@ -83,7 +88,7 @@ import {
 import { OFFERS_SUBFOLDER, OUR_NAMES_DEFAULT, destinationFor, driveDuplicateOf, driveNamesakeOf, filingDecision, sameDocName, inboundOfferFrom, isPurchaseDoc, nextSequence, offerDocName, offerFolderMatch, offerPackageFolder, refineDocType, stageOf, vendorFilename, vendorPropertyFolder, withTimeSuffix, isNamedOfferImage } from "./filing.mjs"
 import { DOCUSIGN_SUMMARY_RE, OLDER_VERSIONS, acceptanceFromText, acceptedFolderName, contractChain, contractFacts, contractLabel, dollars, emailNamesProperty, isAcceptedFolder, isRatified, labelOfName, purchaseChain, ratifiedContractName } from "./filing.mjs"
 import { mergePdfs, pdfText } from "./pdf.mjs"
-import { AWAITING_PAYMENT_MAX_TRIES, MAX_FETCH_ATTEMPTS, NEW_LINK_ERROR, NEW_LINK_GUARD_MS, awaitingPaymentNext, documentLinks, fetchDocuments, freshbooksAddress, newLinkGuard, nextTryAt, paymentWakeTargets, propertyWebsiteLinks, providerKind, providerLabel, queuesForVendor, queuesOnSystemEmail, readFetchedBytes, requeueDecision, saveFetchedBytes, tapinspectShareId, waitsClosedBy, waitsTimedOut } from "./fetch/index.mjs"
+import { AWAITING_PAYMENT_MAX_TRIES, MAX_FETCH_ATTEMPTS, NEW_LINK_ERROR, NEW_LINK_GUARD_MS, addressIn, awaitingPaymentNext, documentLinks, fetchDocuments, freshbooksAddress, inhereNotice, newLinkGuard, nextTryAt, paymentWakeTargets, propertyWebsiteLinks, providerKind, providerLabel, queuesForVendor, queuesOnSystemEmail, readFetchedBytes, requeueDecision, saveFetchedBytes, tapinspectShareId, waitsClosedBy, waitsTimedOut } from "./fetch/index.mjs"
 import { invoiceDiffLines, isPaidName, matchVendor, money, paidName, parentCampaignOf, pickCampaign, stagingInvoiceRowFor, stagingNumberFrom, supersedeRenames, vendorDocType, vendorFilingDecision, vendorRules } from "./vendors.mjs"
 import { DUP_STATUSES, gmailLink, photoDedupeVerdict, propertyFolderFromReply, propertyLabelFromSubject, suffixedFilename } from "./photos.mjs"
 import { LOOP_ACTIVE_STATUSES, LOOP_KEY_WINDOW_MS, SENT_LOOKBACK_DAYS, answeredBy, completionCloses, completionDismisses, completionEvent, envelopeMatches, isLooseEnd, loopEligible, loopKey, loopKeyMatch, mergeLoop, normalizeEnvelope, owedBy, reportFiledEvent, resolutionKind, splitLoops } from "./loops.mjs"
@@ -92,6 +97,7 @@ import { bounceBriefLines, clearBounceQueue, syncCards } from "./cards.mjs"
 import { isLeadSender, syncLeadMail } from "./leadmail.mjs"
 import { trackedDealFor } from "../deal-tracker/sources.mjs"
 import { watchPartners } from "./partners.mjs"
+import { closingNames, closingPackageSide, moneyLine, readStatement } from "./closing.mjs"
 import { applyRegistryEvent, closingDateFor, cycleRegistryOn, isListingAgreementName, shortAddress, zipFrom } from "../market-cycle/registry.mjs"
 
 // ------------------------------------------------------------------ args
@@ -484,12 +490,17 @@ function labelFromVerify(v) {
   return v.label || null
 }
 
-/** One line on what changed vs the previous settlement statement in the same folder (Ryan: "review these and update"). */
-async function statementDiff(ctx, folderId, newBytes, newName, property) {
+/** One line on what changed vs the previous settlement statement in the same folder (Ryan: "review these and update").
+ *  `folderIds` may be several folders (a closing package's statement lives in Closing/, the earlier
+ *  estimates in Title & Escrow/); with `side` ("seller"/"buyer") a statement of that side is preferred. */
+async function statementDiff(ctx, folderIds, newBytes, newName, property, side = null) {
   try {
-    const kids = (await listChildren(ctx.drive, folderId)).filter((k) => k.mimeType !== "application/vnd.google-apps.folder" && /statement/i.test(k.name) && k.name !== newName)
+    const kids = []
+    for (const id of [folderIds].flat().filter(Boolean)) kids.push(...(await listChildren(ctx.drive, id)).filter((k) => k.mimeType !== "application/vnd.google-apps.folder" && /statement/i.test(k.name) && k.name !== newName))
     if (!kids.length) return null
-    const prev = kids.sort((a, b) => a.name.localeCompare(b.name)).at(-1)
+    const sameSide = side ? kids.filter((k) => new RegExp(`\\b${side}\\b`, "i").test(k.name)) : []
+    const dated = (k) => `${(/\b(20\d{2}-\d{2}-\d{2})\b/.exec(k.name) || [])[1] || ""} ${k.name}`
+    const prev = (sameSide.length ? sameSide : kids).sort((a, b) => dated(a).localeCompare(dated(b))).at(-1)
     const prevBytes = await downloadFile(ctx.drive, prev.id)
     const text = await complete({
       model: SONNET, thinking: false, maxTokens: 300, tag: "[stmt-diff]",
@@ -1751,7 +1762,14 @@ async function enqueueFetches(ctx, msg, cls, kind, atts = [], vendor = null) {
   // 2026-10-17: a FreshBooks link is a document only on an email a `destination: "property"`
   // vendor rule (StyleMe) claims, and only when it points at a proposal / invoice (a
   // comment email's "View invoice" link is not one).
-  const links = documentLinks(msg, reported).filter((l) => queuesForVendor(l.provider, vendor) && fetchKindFor(l, kind, msg, vendor))
+  let links = documentLinks(msg, reported).filter((l) => queuesForVendor(l.provider, vendor) && fetchKindFor(l, kind, msg, vendor))
+  // 2026-12-03: an inHere notification that lists no documents (a milestone, a status change)
+  // has nothing to pull — no portal login for it. One whose wording we can't read still queues.
+  const notice = links.some((l) => l.provider === "inhere") ? inhereNotice(msg) : null
+  if (notice && !notice.documents.length) {
+    log(`fetch skipped: inHere notice “${shortSubject(msg.subject, 50)}” lists no documents`)
+    links = links.filter((l) => l.provider !== "inhere")
+  }
   // Ryan 2026-10-15: the f8 delivery email classifies as "automated" and the
   // classifier may not report the link — a media provider link queues regardless
   // (2026-10-16: HomeSentry's tapinspect share link likewise).
@@ -1830,8 +1848,16 @@ async function runFetches(ctx) {
   }
   const jobs = []
   let media = 0
+  // 2026-12-03: a block page or a failed login on inHere parks EVERY inHere job until a person clears it
+  // (fetch/cli.mjs --inhere-unblock). Nothing retries a block on its own — the home IP was banned once.
+  const inhereBlock = (due || []).some((j) => j.provider === "inhere") ? await getSetting("inhere").catch(() => ({})) : {}
   for (const job of due || []) {
     if (jobs.length >= 3) break
+    if (job.provider === "inhere" && inhereBlock.blocked_at) {
+      await sb().from("inbox_fetches").update({ status: "blocked", error: `inHere pulls are parked since ${inhereBlock.blocked_at} (${inhereBlock.reason || "blocked"})` }).eq("id", job.id)
+      log(`fetch ${job.id}: inHere is parked (${inhereBlock.reason || "blocked"}) — not opened`)
+      continue
+    }
     if (providerKind(job.provider) === "media" && media++ >= 1) continue
     jobs.push(job)
   }
@@ -1943,8 +1969,11 @@ async function runFetchJob(ctx, job, msg, cls) {
   log(`fetch ${job.id}: ${label} attempt ${attempts} · “${subj}” · ${job.url.slice(0, 70)}`)
   const media = providerKind(job.provider) === "media"
   const guard = media ? null : await newLinkGuardFor(job, msg) // Send-New-Link is DocuSign's; f8 has no such page
-  const r = await fetchDocuments({ url: job.url, provider: job.provider, accessCode: job.access_code || null, jobId: job.id, log, sendNewLink: !guard })
+  // inHere: the notification email lists the documents waiting — pull exactly those.
+  const notice = job.provider === "inhere" ? inhereNotice(msg) : null
+  const r = await fetchDocuments({ url: job.url, provider: job.provider, accessCode: job.access_code || null, jobId: job.id, log, sendNewLink: !guard, expect: notice?.documents || [] })
   const shot = r.screenshots?.at(-1) || null
+  if (!r.ok && job.provider === "inhere" && (r.needs === "blocked" || r.needs === "login_failed")) return parkInHere(job, msg, r, attempts, shot)
   const openBtn = { text: `${job.kind === "docusign_request" ? "🖊 " : ""}Open in ${label}`, url: job.url }
   if (!r.ok && (r.needs === "payment" || (job.status === "awaiting_payment" && !r.needs && !/share page is gone/i.test(r.error || "")))) {
     // Part B4: HomeSentry's report is behind the invoice + agreement. Park the
@@ -2018,22 +2047,33 @@ async function runFetchJob(ctx, job, msg, cls) {
   } else {
     for (const f of files) saveFetchedBytes(job.id, f.bytes)
   }
+  // Ryan 2026-12-03: escrow's signed-documents package ("S Signed Copies.pdf") from inHere is a
+  // CLOSING package — whole PDF + its settlement statement into Properties/<street>/Closing, with
+  // its own card (closing.mjs). Every other inHere document takes the normal path below.
+  const packages = job.provider === "inhere" ? files.filter((f) => f.mime === "application/pdf" && closingPackageSide(f.filename, msg.subject)) : []
+  const closingOutcomes = []
+  for (const f of packages) {
+    const o = await fileClosingPackage(ctx, msg, cls, job, f, notice)
+    closingOutcomes.push(...o.outcomes)
+  }
+  const rest = files.filter((f) => !packages.includes(f))
   // The classifier saw an email with no attachments; run it once more with the
   // pulled documents listed so each one gets a doc_type / property like an attachment would.
-  const cls2 = files.length ? await classify(ctx, { ...msg, attachments: files.map((f) => ({ filename: f.filename, mime: f.mime, size: f.bytes.length, inline: false })) }) : null
+  const cls2 = rest.length ? await classify(ctx, { ...msg, attachments: rest.map((f) => ({ filename: f.filename, mime: f.mime, size: f.bytes.length, inline: false })) }) : null
   const merged = { ...(cls || {}), attachments: cls2?.attachments || cls?.attachments || [], property: cls?.property || cls2?.property || null }
   if (!DRY && cls2) await sb().from("inbox_messages").update({ classification: merged }).eq("gmail_id", msg.id)
-  const docs = fetchedDocs(files, msg, merged, job.provider)
-  const { filed, outcomes, registryLines } = await fileDocuments(ctx, msg, merged, docs, { source: job.kind === "manual" ? "manual" : job.provider, fetchId: DRY ? null : job.id })
+  const docs = fetchedDocs(rest, msg, merged, job.provider)
+  const { filed, outcomes, registryLines } = rest.length ? await fileDocuments(ctx, msg, merged, docs, { source: job.kind === "manual" ? "manual" : job.provider, fetchId: DRY ? null : job.id }) : { filed: [], outcomes: [], registryLines: [] }
   // Part C (2026-10-17): a FILED HomeSentry report is a completion — the "sign / pay"
   // loops and the results loop for that property are done, whatever the email said.
   if (job.provider === "tapinspect") {
     for (const f of filed) if (f.row.doc_type === "inspection" && f.row.property_label) await resolveByCompletion(ctx, reportFiledEvent(f.row.property_label), msg)
   }
 
-  const lines = [`📥 <b>Pulled ${files.length === 1 ? "1 document" : `${files.length} documents`} from ${label}</b> — “${esc(subj)}”`, ...filedLines(filed)]
+  const lines = [`📥 <b>Pulled ${rest.length === 1 ? "1 document" : `${rest.length} documents`} from ${label}</b> — “${esc(subj)}”`, ...filedLines(filed)]
   for (const o of outcomes.filter((x) => x.outcome !== "filed")) lines.push(`• ${esc(o.filename)} — ${o.outcome}${o.why ? ` (${esc(shortSubject(o.why, 80))})` : ""}`)
   if (!files.length) lines.push("The envelope opened but held no documents to download.")
+  if (r.missing?.length) lines.push(`⚠️ The email listed ${r.missing.map((n) => `“${esc(n)}”`).join(", ")} but the portal page didn't show ${r.missing.length === 1 ? "it" : "them"} — open the portal.`)
   for (const l of registryLines) lines.push(esc(l))
   if (filed.length) lines.push(`Reply to this card to move or rename any of them.`)
   const rows = [...(job.kind === "docusign_request" ? [[openBtn]] : []), ...undoRows(filed)]
@@ -2042,7 +2082,9 @@ async function runFetchJob(ctx, job, msg, cls) {
   // Ryan saw on 2026-10-16. Log it and finish the job quietly.
   const allDuplicates = files.length > 0 && !filed.length && outcomes.length > 0 && outcomes.every((o) => o.outcome === "duplicate")
   if (allDuplicates) log(`fetch ${job.id}: ${files.length} file(s), all already filed — no card`)
-  const mid = allDuplicates ? null : await tgSend(lines.join("\n"), { rows, dryRun: DRY })
+  // A closing package posts its own card; this one only when something else came with it (or a listed document was missing).
+  const onlyPackages = packages.length > 0 && !rest.length && !r.missing?.length
+  const mid = allDuplicates || onlyPackages ? null : await tgSend(lines.join("\n"), { rows, dryRun: DRY })
   if (!DRY) {
     if (mid && filed.length) await sb().from("inbox_files").update({ tg_message_id: mid }).in("id", filed.map((f) => f.row.id))
     const { data: rowsForJob } = await sb().from("inbox_files").select("id, filename, sha256").eq("fetch_id", job.id)
@@ -2054,7 +2096,184 @@ async function runFetchJob(ctx, job, msg, cls) {
     await sb().from("inbox_fetches").update({ status: "done", attempts, files: summary, screenshot: shot, tg_message_id: mid, resolved_at: isoNow(), error: null }).eq("id", job.id)
     await resolveNewLinkWaits(job, msg)
   }
-  log(`fetch ${job.id}: done — ${files.length} file(s), ${filed.length} filed`)
+  log(`fetch ${job.id}: done — ${files.length} file(s), ${filed.length + closingOutcomes.filter((o) => o.outcome === "filed").length} filed${closingOutcomes.length ? ` (closing: ${closingOutcomes.map((o) => `${o.filename} ${o.outcome}`).join(", ")})` : ""}`)
+}
+
+// ------------------------------------------------------------------ inHere: block / failed login → park everything
+// Ryan 2026-12-03 (and the November IP ban): a block page or a login that did not
+// take is never retried by the agent. This job becomes `blocked`, every other
+// inHere job is held by runFetches, and ONE alert goes out on the helper bot.
+// Clearing it is a person's call: `node scripts/inbox-agent/fetch/cli.mjs --inhere-unblock`.
+async function parkInHere(job, msg, r, attempts, shot) {
+  const what = r.needs === "blocked" ? "blocked the agent" : "refused the agent's login"
+  const reason = String(r.error || r.needs).slice(0, 200)
+  warn(`fetch ${job.id}: inHere ${what} — ${reason}${shot ? ` · ${shot}` : ""}; parking all inHere pulls`)
+  if (!DRY) {
+    await sb().from("inbox_fetches").update({ status: "blocked", attempts, error: `${r.needs}: ${reason}`, screenshot: shot, resolved_at: isoNow() }).eq("id", job.id)
+    await setSetting("inhere", { blocked_at: isoNow(), reason: `${r.needs}: ${reason}`, job_id: job.id })
+  }
+  await opsSend(`⛔ Chicago Title's document portal (inHere) ${what} while I was pulling “${esc(shortSubject(msg.subject, 60))}”: ${esc(reason)}.\nI've stopped every inHere download — nothing will try again on its own. Grab this one on your phone for now, and tell Claude when it's OK to try again.`, { dryRun: DRY })
+}
+
+// ------------------------------------------------------------------ closing packages (Ryan 2026-12-03)
+// Escrow's signed-documents package ("S Signed Copies.pdf" from inHere) → the whole
+// PDF into Properties/<street>/Closing as "Closing - Seller signed documents <date>.pdf",
+// the settlement statement split out next to it as "<street> Seller Statement <date>
+// estimated|FINAL.pdf" (diffed against the previous statement; a FINAL one feeds the
+// market-cycle registry), one card with the net to seller / buyer's cash to close.
+// A byte-identical copy already somewhere in the property folder (filed by hand) is
+// MOVED into Closing and renamed instead of uploaded twice.
+async function adoptDriveCopy(ctx, row, dup, folder, name) {
+  try {
+    const { id: folderId } = await resolvePath(ctx.drive, ctx.rootId, folder, { create: !DRY })
+    if (DRY) return { ok: true, url: dup.drive_url, name, folderId: null, id: dup.drive_file_id, adopted: true }
+    if (!folderId) return { ok: false, error: `folder ${folder} missing` }
+    const finalName = (await findFileByName(ctx.drive, folderId, name)) ? withTimeSuffix(name, row.received_at) : name
+    await moveFile(ctx.drive, dup.drive_file_id, folderId)
+    const up = await renameFile(ctx.drive, dup.drive_file_id, finalName)
+    const url = up?.webViewLink || dup.drive_url
+    await sb().from("inbox_files").update({ status: "filed", final_folder: folder, final_name: finalName, drive_file_id: dup.drive_file_id, drive_folder_id: folderId, drive_url: url, filed_at: isoNow(), resolved_at: isoNow(), error: null, meta: { moved_from: `${dup.final_folder}/${dup.final_name}` } }).eq("id", row.id)
+    await addLabel(ctx.gmail, row.gmail_id, "MC/Filed")
+    return { ok: true, url, name: finalName, folderId, id: dup.drive_file_id, adopted: true }
+  } catch (e) {
+    const error = e?.response?.data?.error?.message || e.message
+    if (!DRY) await sb().from("inbox_files").update({ status: "error", error }).eq("id", row.id)
+    return { ok: false, error }
+  }
+}
+
+async function fileClosingPackage(ctx, msg, cls, job, f, notice = null) {
+  const outcomes = []
+  const note = (filename, outcome, why = "") => outcomes.push({ filename, outcome, why })
+  const recOpts = { source: job.provider, fetchId: DRY ? null : job.id }
+  await loadTree(ctx)
+  let side = closingPackageSide(f.filename, msg.subject)
+  const emailLabel = cls?.property?.label || addressIn(notice?.address || "") || addressIn(msg.subject) || null
+  const att = { filename: f.filename, cleanName: f.filename, mime: f.mime, size: f.bytes.length, bytes: f.bytes, attachmentId: null, partId: null, inline: false, doc_type: "closing_package", stage: null, signed: true, description: "escrow's signed closing package", property_label: emailLabel }
+  const rec = await recordAttachment(ctx, msg, att, cls, "pending", recOpts)
+  if (rec.dup && !rec.dup.drive) {
+    log(`closing package ${f.filename}: already filed by the agent (${rec.dup.final_name || rec.dup.id})`)
+    note(f.filename, "duplicate", rec.dup.final_name ? `already filed as ${rec.dup.final_name}` : "already on file")
+    return { outcomes }
+  }
+
+  // The statement: found by the model on the first pages, cut out of the whole PDF.
+  let st = null
+  try {
+    st = await readStatement(rec.bytes, f.filename)
+  } catch (e) {
+    warn(`closing package ${f.filename}: statement read failed:`, e.message)
+  }
+  const read = st?.read || null
+  if (side === "unknown" && /^(seller|buyer)$/.test(read?.side || "")) side = read.side
+
+  // Property: the email names it; the statement's own address must agree.
+  let property = emailLabel
+  const vLabel = read?.label || (read?.address ? String(read.address).split(",")[0].trim() : null)
+  if (!property && vLabel) property = vLabel
+  const rowNow = { ...rec.row, property_label: property, property_key: propertyKey(property), doc_type: "closing_package" }
+  if (vLabel && property && !keysMatch(propertyKey(vLabel), propertyKey(property))) {
+    await postAskCard(ctx, rowNow, `Escrow's signed closing package: the statement says ${vLabel} but the email says ${property}. Which property is it for?`, null)
+    note(f.filename, "asked", `statement says ${vLabel}, email says ${property}`)
+    return { outcomes }
+  }
+  const pf = property ? propertyFolderFor(ctx, property) : null
+  if (!pf) {
+    await postAskCard(ctx, rowNow, property ? `New property? I don't have a folder for ${property} — where does escrow's signed closing package go?` : `Which property is escrow's signed closing package “${f.filename}” for?`, null)
+    note(f.filename, "asked", property ? `no folder for ${property}` : "property unknown")
+    return { outcomes }
+  }
+  if (!DRY) await sb().from("inbox_files").update({ property_label: pf.name, property_key: propertyKey(pf.name) }).eq("id", rec.row.id)
+  const stage = read?.stage === "final" ? "final" : "estimated"
+  const names = closingNames({ property: pf.name, side, receivedAt: msg.internalDate, stage })
+  const folder = names.folder.replace(/^Properties\/[^/]+/, pf.path)
+  const filed = []
+
+  // 1. The whole package — adopt a hand-filed copy, else upload.
+  let pk
+  if (rec.dup?.drive) {
+    if (rec.dup.final_folder === folder) {
+      log(`closing package ${f.filename}: already in ${folder} as ${rec.dup.final_name}`)
+      note(f.filename, "duplicate", `already filed as ${rec.dup.final_name}`)
+      return { outcomes }
+    }
+    log(`closing package ${f.filename}: the same bytes are filed as ${rec.dup.final_folder}/${rec.dup.final_name} — moving it into ${folder}`)
+    pk = await adoptDriveCopy(ctx, { ...rowNow, status: "pending" }, rec.dup, folder, names.packageName)
+    if (pk.ok) pk.movedFrom = rec.dup.final_folder.replace(/^Properties\/[^/]+\//, "")
+  } else {
+    pk = await fileToDrive(ctx, rowNow, folder, names.packageName, { suffixOnExisting: true, bytes: rec.bytes })
+  }
+  if (!pk.ok) {
+    await tgSend(`⚠️ Couldn't file escrow's closing package <b>${esc(names.packageName)}</b> → ${esc(folder)} — ${esc(pk.error)}`, { dryRun: DRY })
+    note(f.filename, "error", pk.error)
+    return { outcomes }
+  }
+  filed.push({ row: rowNow, folder, name: pk.name || names.packageName, url: pk.url, movedFrom: pk.movedFrom || null })
+  note(f.filename, "filed", `${folder}/${pk.name || names.packageName}`)
+
+  // 2. The settlement statement, split out.
+  let diff = null
+  let stErr = null
+  const registryLines = []
+  if (st?.bytes) {
+    const pages = st.pages
+    const stFile = `Settlement statement p${pages[0]}-${pages.at(-1)} of ${f.filename}`
+    if (!DRY) saveFetchedBytes(job.id, st.bytes)
+    const satt = { filename: stFile, cleanName: stFile, mime: "application/pdf", size: st.bytes.length, bytes: st.bytes, attachmentId: null, partId: null, inline: false, doc_type: "closing_statement", stage, signed: true, description: read?.title || "settlement statement", property_label: pf.name }
+    const srec = await recordAttachment(ctx, msg, satt, cls, "pending", recOpts)
+    if (srec.dup) {
+      note(stFile, "duplicate", srec.dup.final_name ? `already filed as ${srec.dup.final_name}` : "already on file")
+    } else {
+      const srow = { ...srec.row, property_label: pf.name, property_key: propertyKey(pf.name), doc_type: "closing_statement" }
+      const sr = await fileToDrive(ctx, srow, folder, names.statementName, { suffixOnExisting: true, bytes: st.bytes })
+      if (sr.ok) {
+        // The diff looks in Closing/ and in Title & Escrow/ (where the earlier estimates were filed).
+        const te = await resolvePath(ctx.drive, ctx.rootId, `${pf.path}/Title & Escrow`).catch(() => ({ id: null }))
+        if (!DRY && sr.folderId) diff = await statementDiff(ctx, [sr.folderId, te.id], st.bytes, sr.name || names.statementName, pf.name, side === "buyer" ? "buyer" : "seller")
+        filed.push({ row: srow, folder, name: sr.name || names.statementName, url: sr.url, diff, pages })
+        note(stFile, "filed", `${folder}/${sr.name || names.statementName}`)
+        if (REGISTRY_ON && stage === "final") {
+          const line = await registryFromStatement(msg, cls, { address: read?.address || null, closing_date: read?.closing_date || null }, pf, sr.name || names.statementName)
+          if (line) registryLines.push(line)
+        }
+      } else {
+        note(stFile, "error", sr.error)
+        stErr = sr.error
+      }
+    }
+  }
+
+  // Ryan's side on this property follows the package (a seller package = he is selling).
+  if (!DRY && /^(seller|buyer)$/.test(side)) {
+    try {
+      const agent = await getSetting("agent")
+      const key = propertyKey(pf.name)
+      if (agent.sides?.[key] !== side) {
+        await setSetting("agent", { sides: { ...(agent.sides || {}), [key]: side } })
+        log(`side for ${pf.name}: ${agent.sides?.[key] || "unset"} → ${side} (escrow's ${side} package)`)
+      }
+    } catch (e) {
+      warn(`side update for ${pf.name}:`, e.message)
+    }
+  }
+
+  // 3. One card.
+  const order = notice?.order ? ` · escrow ${esc(notice.order)}` : ""
+  const lines = [`🏁 <b>Closing package filed — ${esc(pf.name)}</b>${order}`, `${esc(side === "buyer" ? "Buyer" : side === "seller" ? "Seller" : "Signed")} signed documents from ${esc(msg.from.name || msg.from.email)} · ${ptDateLabel(msg.internalDate)}`]
+  for (const x of filed) {
+    lines.push(`• <a href="${x.url}">${esc(x.folder.replace(/^Properties\//, ""))}/${esc(x.name)}</a>${x.movedFrom ? ` <i>(moved from ${esc(x.movedFrom)})</i>` : ""}${x.pages ? ` <i>(pages ${x.pages[0]}–${x.pages.at(-1)})</i>` : ""}`)
+    if (x.diff) lines.push(`  <i>${esc(x.diff)}</i>`)
+  }
+  const money = moneyLine(read, side)
+  if (money) lines.push(`<b>${esc(money)}</b>${read?.closing_date ? ` · closing ${esc(read.closing_date)}` : ""}`)
+  if (!st?.bytes) lines.push("⚠️ I couldn't find the settlement statement in it — the whole package is filed; open it for the numbers.")
+  if (stErr && !DRY) lines.push(`⚠️ The statement pages couldn't be filed on their own (${esc(stErr)}).`)
+  for (const l of registryLines) lines.push(esc(l))
+  lines.push("Reply to this card to move or rename either file.")
+  const mid = await tgSend(lines.join("\n"), { rows: undoRows(filed), dryRun: DRY })
+  if (!DRY && mid) await sb().from("inbox_files").update({ tg_message_id: mid }).in("id", filed.map((x) => x.row.id))
+  log(`closing package ${f.filename} → ${pf.name}: ${filed.map((x) => x.name).join(" + ")}${money ? ` · ${money}` : ""}`)
+  return { outcomes }
 }
 
 // ------------------------------------------------------------------ 2c. listing photos (f8)
@@ -2282,7 +2501,8 @@ async function handleMessage(ctx, msg) {
   await wakePaymentWaits(msg, cls)
 
   // --- secure-portal notices with nothing attached
-  if (kind === "zix" && !atts.length && /portal|secure message center|view message|retrieve/i.test(msg.text)) {
+  // 2026-12-03: an inHere notification's documents are pulled by the inHere fetcher — no "it's waiting in the portal" card.
+  if (kind === "zix" && !atts.length && !documentLinks(msg).some((l) => l.provider === "inhere") && /portal|secure message center|view message|retrieve/i.test(msg.text)) {
     await tgSend(`🔐 Zix secure message from ${esc(msg.from.name || msg.from.email)} — “${esc(shortSubject(msg.subject))}” — no attachment came through; it's waiting in the Zix portal.`, { dryRun: DRY })
   }
 

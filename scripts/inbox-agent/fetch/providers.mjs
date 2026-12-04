@@ -33,7 +33,18 @@
 // keeps. XO Staging (QuickBooks) is the next seam: a second provider here and a
 // second rule there.
 
-/** @typedef {"docusign"|"f8"|"tapinspect"|"freshbooks"} Provider */
+// Ryan 2026-12-03: Chicago Title (and the other FNF title companies) send
+// documents only as a Zix-secured "notification waiting inHere" email: no
+// attachment, a "View My Notification" button linking to
+// https://go.inhere.com/messagelogin/transactions/<id>/Messages, the order
+// number, the property address and a "List of Documents:". The link lives only
+// in the HTML part (the text part has no URLs), so documentLinks also reads
+// hrefs from msg.html — for inHere only, so no other provider's behaviour moves.
+// The portal is login-only (Keychain password) and its firewall blocks
+// automation-launched browsers: fetch/inhere.mjs drives a normally launched
+// Chrome over CDP, never browser.mjs.
+
+/** @typedef {"docusign"|"f8"|"tapinspect"|"freshbooks"|"inhere"} Provider */
 /** @typedef {"document"|"media"} ProviderKind */
 
 const URL_RE = /https?:\/\/[^\s<>"'()\[\]]+/gi
@@ -64,6 +75,11 @@ const TAPINSPECT_SHARE_RE = /^\/shares\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // and https://my.freshbooks.com/#/link/<jwt>?companyName=…&invoiceNumber=080223VA&…  (the query lives INSIDE the hash).
 const FRESHBOOKS_HOST_RE = /^my\.freshbooks\.com$/i
 const FRESHBOOKS_LINK_RE = /^#\/link\/(estimate\/)?([A-Za-z0-9._~-]{8,})(?:\?|$)/i
+// inHere (FNF): the notification button → /messagelogin/transactions/<id>/Messages; a logged-in
+// portal link /Transactions/<id>/Messages|Documents is the same transaction. Marketing, app-store,
+// privacy and "secure my email" links (inhere.com, fnf.com) are noise.
+const INHERE_HOST_RE = /^go\.inhere\.com$/i
+const INHERE_PATH_RE = /^\/(?:messagelogin\/)?transactions\/(\d{4,})(?:\/(?:messages|documents|overview))?\/?$/i
 
 /**
  * "docusign" when the URL opens an envelope, null for everything else
@@ -94,7 +110,65 @@ export function detectProvider(url) {
   if (TAPINSPECT_HOST_RE.test(host) && TAPINSPECT_SHARE_RE.test(u.pathname)) return "tapinspect"
   // FreshBooks client link (StyleMe proposals / invoices). Login, marketing, the rest of the app: null.
   if (FRESHBOOKS_HOST_RE.test(host) && /^\/?$/.test(u.pathname) && FRESHBOOKS_LINK_RE.test(u.hash)) return "freshbooks"
+  // inHere transaction (Chicago Title / FNF). Everything else on inhere.com is null.
+  if (INHERE_HOST_RE.test(host) && INHERE_PATH_RE.test(u.pathname)) return "inhere"
   return null
+}
+
+/** The transaction id in an inHere link ("44867053"), else null. */
+export function inhereTransactionId(url) {
+  let u
+  try {
+    u = new URL(String(url || "").trim())
+  } catch {
+    return null
+  }
+  if (!INHERE_HOST_RE.test(u.hostname)) return null
+  const m = INHERE_PATH_RE.exec(u.pathname)
+  return m ? m[1] : null
+}
+
+/** The logged-in Messages page for a transaction (where the documents are). */
+export function inhereMessagesUrl(txId) {
+  return `https://go.inhere.com/Transactions/${txId}/Messages`
+}
+
+const decodeEntities = (s) => String(s || "").replace(/&reg;|&#174;/gi, "®").replace(/&amp;/g, "&").replace(/&nbsp;/g, " ").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+
+/**
+ * The inHere notification email, read: order number, property address, the
+ * listed document names, the transaction link. null when the email is not an
+ * inHere notification (no go.inhere.com transaction link, or none of the
+ * notification wording). Works on the text Gmail gives us (html stripped) —
+ * the labels and values sit on their own lines.
+ * @param {{ text?: string, html?: string, subject?: string }} msg
+ * @returns {{ url: string, transactionId: string, order: string|null, address: string|null, documents: string[] } | null}
+ */
+export function inhereNotice(msg) {
+  const link = documentLinks(msg).find((l) => l.provider === "inhere")
+  if (!link) return null
+  const text = decodeEntities(msg?.text || "").replace(/\r/g, "")
+  if (!/waiting (?:just for you )?inHere|notification for your transaction|inHere notification/i.test(text)) return null
+  const after = (label) => {
+    const m = new RegExp(`${label}\\s*:?\\s*\\n+\\s*([^\\n]+)`, "i").exec(text)
+    return m ? m[1].trim() : null
+  }
+  const order = after("Our Order Number") || (/\b(FW[A-Z]{2}\d{6,})\b/.exec(`${msg?.subject || ""} ${text}`) || [])[1] || null
+  const address = after("Address")
+  const documents = []
+  const list = /List of Documents\s*:?\s*\n([\s\S]*?)(?:\n\s*\n\s*\n|Our inHere|To view your notification|$)/i.exec(text)
+  if (list) {
+    for (const line of list[1].split("\n")) {
+      const name = line.replace(/^[\s*•·-]+|[\s*]+$/g, "").trim()
+      if (name && /\.[a-z0-9]{2,5}$/i.test(name)) documents.push(name)
+    }
+  }
+  return { url: link.url, transactionId: inhereTransactionId(link.url), order, address, documents }
+}
+
+/** "S Signed Copies.pdf (1.66 MB)" → "s signed copies.pdf" — the portal's link label and the email's list compare equal. */
+export function inhereDocKey(label) {
+  return String(label || "").replace(/\s*\(\s*[\d.,]+\s*(?:bytes|[KMG]?B)\s*\)\s*$/i, "").replace(/\s+/g, " ").trim().toLowerCase()
 }
 
 /** The query inside a FreshBooks link's hash (`#/link/…?companyName=…&invoiceNumber=…`) as URLSearchParams; empty when it is not one. */
@@ -160,7 +234,7 @@ export function providerKind(provider) {
  * link is the only thing that matters. DocuSign keeps its kind-based gate.
  */
 export function queuesOnSystemEmail(provider) {
-  return provider === "f8" || provider === "tapinspect" || provider === "freshbooks"
+  return provider === "f8" || provider === "tapinspect" || provider === "freshbooks" || provider === "inhere"
 }
 
 /**
@@ -223,17 +297,26 @@ export function extractUrls(text) {
   return out
 }
 
+/** Every href="http…" in an HTML body, entity-decoded, in order. */
+export function hrefsIn(html) {
+  const out = []
+  for (const m of String(html || "").matchAll(/href\s*=\s*["']\s*(https?:\/\/[^"'\s]+)["']/gi)) out.push(decodeEntities(m[1]))
+  return out
+}
+
 /**
  * Document links in one email: the body's URLs plus anything the classifier
  * reported (`document_links`), kept only when a provider claims them.
- * @param {{ text?: string, snippet?: string }} msg
+ * @param {{ text?: string, html?: string, snippet?: string }} msg
  * @param {string[]} [extra] classifier-reported links
  * @returns {Array<{ url: string, provider: Provider }>}
  */
 export function documentLinks(msg, extra = []) {
   const out = []
   const seen = new Set()
-  for (const url of [...extractUrls(msg?.text), ...(Array.isArray(extra) ? extra : []).map((u) => unwrapTrackingUrl(u))]) {
+  // inHere puts its link only in the HTML part — read hrefs there for inHere alone.
+  const htmlLinks = hrefsIn(msg?.html).filter((u) => detectProvider(u) === "inhere")
+  for (const url of [...extractUrls(msg?.text), ...htmlLinks, ...(Array.isArray(extra) ? extra : []).map((u) => unwrapTrackingUrl(u))]) {
     const provider = detectProvider(url)
     if (!provider || seen.has(url)) continue
     seen.add(url)
@@ -244,7 +327,7 @@ export function documentLinks(msg, extra = []) {
 
 /** Human label for cards. */
 export function providerLabel(provider) {
-  return provider === "docusign" ? "DocuSign" : provider === "f8" ? "f8" : provider === "tapinspect" ? "HomeSentry (Tap Inspect)" : provider === "freshbooks" ? "FreshBooks" : provider || "the link"
+  return provider === "inhere" ? "inHere (title portal)" : provider === "docusign" ? "DocuSign" : provider === "f8" ? "f8" : provider === "tapinspect" ? "HomeSentry (Tap Inspect)" : provider === "freshbooks" ? "FreshBooks" : provider || "the link"
 }
 
 /**

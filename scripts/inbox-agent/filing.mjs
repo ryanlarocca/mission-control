@@ -13,7 +13,11 @@ import { freshbooksAmount } from "./fetch/freshbooks.mjs"
 // dispute — escrow asked for the agreement and nothing was on file). An
 // existing property folder gets Staging/ on first use (resolvePath with
 // create), never pre-emptively.
-export const PROPERTY_SUBFOLDERS = ["Purchase & Sale", "Disclosures", "Inspections", "Title & Escrow", "Loan & Insurance", "Construction", "Staging", "Photos"]
+// Ryan 2026-12-03: "Closing" holds escrow's signed closing package (the whole
+// "S Signed Copies.pdf") and the settlement statement split out of it
+// (closing.mjs). Created on first use, like Staging.
+export const CLOSING_SUBFOLDER = "Closing"
+export const PROPERTY_SUBFOLDERS = ["Purchase & Sale", "Disclosures", "Inspections", "Title & Escrow", "Closing", "Loan & Insurance", "Construction", "Staging", "Photos"]
 export const INSURER_RE = /goosehead|obieinsurance|foremost|steadily|lemonade|statefarm|allstate|farmers|travelers|hippo/i
 export const LENDER_RE = /kiavi|conventus|lendinghome|cvlending|onyxcap|lima ?one|roc ?capital/i
 const PS_TYPES = new Set(["purchase_agreement", "counter", "addendum", "contingency_removal"])

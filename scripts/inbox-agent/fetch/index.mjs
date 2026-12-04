@@ -19,11 +19,13 @@ import { fetchDocuSign } from "./docusign.mjs"
 import { F8_JOB_TIMEOUT_MS, fetchF8 } from "./f8.mjs"
 import { TAPINSPECT_JOB_TIMEOUT_MS, fetchTapInspect } from "./tapinspect.mjs"
 import { FRESHBOOKS_JOB_TIMEOUT_MS, fetchFreshBooks } from "./freshbooks.mjs"
+import { INHERE_JOB_TIMEOUT_MS, fetchInHere } from "./inhere.mjs"
 import { addressIn, detectProvider, documentLinks, tapinspectShareId } from "./providers.mjs"
 import { envelopeMatches } from "../loops.mjs"
 import { keysMatch, propertyKey } from "../env.mjs"
 
-export { addressIn, detectProvider, documentLinks, extractUrls, freshbooksKind, freshbooksNumber, propertyWebsiteLinks, providerKind, providerLabel, queuesForVendor, queuesOnSystemEmail, tapinspectShareId, unwrapTrackingUrl } from "./providers.mjs"
+export { addressIn, detectProvider, documentLinks, extractUrls, freshbooksKind, freshbooksNumber, hrefsIn, inhereDocKey, inhereMessagesUrl, inhereNotice, inhereTransactionId, propertyWebsiteLinks, providerKind, providerLabel, queuesForVendor, queuesOnSystemEmail, tapinspectShareId, unwrapTrackingUrl } from "./providers.mjs"
+export { BLOCK_RE as INHERE_BLOCK_RE, SELECTORS as INHERE_SELECTORS, blockedText as inhereBlockedText, fetchInHere, inhereClickAllowed, inhereProfileDir, loginFailedText as inhereLoginFailedText, pickDocuments as inherePickDocuments } from "./inhere.mjs"
 export { fetchF8, parseDownloadCenter, parseDownloadJson } from "./f8.mjs"
 export { SELECTORS as TAPINSPECT_SELECTORS, fetchTapInspect, gateFromReportText, tapClickAllowed } from "./tapinspect.mjs"
 export { SELECTORS as FRESHBOOKS_SELECTORS, fbClickAllowed, fetchFreshBooks, freshbooksAddress, freshbooksAmount, freshbooksGate, parseFreshbooksPage } from "./freshbooks.mjs"
@@ -126,6 +128,10 @@ export const TAPINSPECT_UPDATED_SUBJECT_RE = /updated|revised|new version|re-?is
  *  Amanda forwarded the first results email and the watcher re-pulled the same PDF. */
 export function requeueDecision(existing, provider, subject = "") {
   if (!existing) return "insert"
+  // 2026-12-03: every inHere notification for a transaction carries the SAME link
+  // (…/transactions/<id>/Messages); each new one lists new documents → a finished
+  // job goes back on the queue under the new email. A blocked job stays blocked.
+  if (provider === "inhere") return ["done", "failed", "expired"].includes(existing.status) ? "requeue" : "leave"
   if (provider !== "tapinspect" || !REQUEUE_FROM.has(existing.status)) return "leave"
   if (existing.status === "done" && !TAPINSPECT_UPDATED_SUBJECT_RE.test(String(subject || ""))) return "leave"
   return "requeue"
@@ -221,10 +227,29 @@ export function readFetchedBytes(fetchId, sha, root = FETCH_STORE) {
 /**
  * Documents come back as `files`; media (f8 photos) as `sets` — no ZIP
  * expansion, no screenshots, no browser on that path.
- * @param {{ url: string, provider?: string|null, accessCode?: string|null, jobId?: string, log?: Function, headed?: boolean, timeoutMs?: number|null, sendNewLink?: boolean, fetchImpl?: typeof fetch }} job
+ * `expect` (inHere only): the document names the notification email listed.
+ * @param {{ url: string, provider?: string|null, accessCode?: string|null, jobId?: string, log?: Function, headed?: boolean, timeoutMs?: number|null, sendNewLink?: boolean, fetchImpl?: typeof fetch, expect?: string[] }} job
  */
-export async function fetchDocuments({ url, provider = null, accessCode = null, jobId = `job-${Date.now()}`, log = () => {}, headed = false, timeoutMs = null, sendNewLink = true, fetchImpl = fetch }) {
+export async function fetchDocuments({ url, provider = null, accessCode = null, jobId = `job-${Date.now()}`, log = () => {}, headed = false, timeoutMs = null, sendNewLink = true, fetchImpl = fetch, expect = [] }) {
   const p = provider || detectProvider(url)
+  if (p === "inhere") {
+    // Its own Chrome (launched normally, attached over CDP — never browser.mjs) and a
+    // longer budget: launch + Okta login + one viewer/download per document.
+    const budget = timeoutMs ?? INHERE_JOB_TIMEOUT_MS
+    let r
+    try {
+      pruneScreenshots()
+    } catch {}
+    try {
+      r = await withTimeout(fetchInHere({ url, expect, jobId, log }), budget, `fetch ${jobId}`)
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e), needs: null, screenshots: [], steps: [] }
+    }
+    if (!r.ok) return r
+    const files = expandDownloads(r.files)
+    log(`[fetch] ${p}: ${r.steps.join(" → ")} → ${files.length} file${files.length === 1 ? "" : "s"}${files.map((f) => ` · ${f.filename}`).join("")}${r.missing?.length ? ` · missing ${r.missing.join(", ")}` : ""}`)
+    return { ...r, files }
+  }
   if (p === "f8") {
     const budget = timeoutMs ?? MEDIA_JOB_TIMEOUT_MS
     let r

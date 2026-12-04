@@ -90,3 +90,50 @@ export async function mergePdfs(buffers) {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
+
+const PDFSEPARATE = poppler("pdfseparate")
+const PDFINFO = poppler("pdfinfo")
+
+/** Number of pages (pdfinfo), or null when it can't be read. */
+export async function pdfPageCount(bytes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-pdfinfo-"))
+  try {
+    const file = path.join(dir, "doc.pdf")
+    fs.writeFileSync(file, bytes)
+    const out = String(await poppler1(PDFINFO, [file]))
+    const n = Number((/^Pages:\s+(\d+)/m.exec(out) || [])[1])
+    return Number.isFinite(n) && n > 0 ? n : null
+  } catch (e) {
+    warn(`pdfinfo failed: ${e.message}`)
+    return null
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * A new PDF holding only `pages` (1-based, in the order given) of `bytes` —
+ * the closing package's settlement statement split out of the signed copies
+ * (Ryan 2026-12-03). poppler's pdfseparate + pdfunite, like mergePdfs.
+ */
+export async function extractPages(bytes, pages) {
+  const list = [...new Set((pages || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))]
+  if (!list.length) throw new Error("extractPages: no pages")
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "inbox-pdfsplit-"))
+  try {
+    const file = path.join(dir, "doc.pdf")
+    fs.writeFileSync(file, bytes)
+    const parts = []
+    for (const n of list) {
+      const out = path.join(dir, `p-${String(n).padStart(4, "0")}.pdf`)
+      await poppler1(PDFSEPARATE, ["-f", String(n), "-l", String(n), file, out])
+      parts.push(out)
+    }
+    if (parts.length === 1) return fs.readFileSync(parts[0])
+    const merged = path.join(dir, "pages.pdf")
+    await poppler1(PDFUNITE, [...parts, merged])
+    return fs.readFileSync(merged)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}

@@ -14,6 +14,12 @@
 //   node scripts/inbox-agent/fetch/cli.mjs --url "https://app.tapinspect.com/shares/<uuid>" --out /tmp/halleck-report
 // exits with `needs: payment` while the report is gated behind the invoice / agreement.
 //
+// inHere (Chicago Title's portal — its own normally launched Chrome attached over CDP, never browser.mjs):
+//   node scripts/inbox-agent/fetch/cli.mjs --url "https://go.inhere.com/messagelogin/transactions/<id>/Messages" [--expect "S Signed Copies.pdf"] --out /tmp/x
+// logs in with the Keychain password, downloads the listed documents (all of them without --expect).
+// After a block page / failed login the worker parks every inHere job; a person clears it with:
+//   node scripts/inbox-agent/fetch/cli.mjs --inhere-unblock
+//
 // One-time login (Phase 1b — Ryan runs this once on the mini over screen share):
 //   node scripts/inbox-agent/fetch/cli.mjs --login --headed
 // Opens https://account.docusign.com in the agent's persistent Chrome profile
@@ -55,6 +61,18 @@ if (argv.includes("--login")) {
   process.exit(0)
 }
 
+// --inhere-unblock: a person decided it is safe to try inHere again (never the worker on its own).
+if (argv.includes("--inhere-unblock")) {
+  const { loadEnvLocal, sb, setSetting, getSetting } = await import("../env.mjs")
+  loadEnvLocal()
+  const was = await getSetting("inhere")
+  await setSetting("inhere", { blocked_at: null, reason: null, job_id: null, cleared_at: new Date().toISOString(), last_block: was.blocked_at ? { at: was.blocked_at, reason: was.reason } : was.last_block || null })
+  const { data, error } = await sb().from("inbox_fetches").update({ status: "queued", attempts: 0, next_try_at: null, error: null, resolved_at: null }).eq("provider", "inhere").eq("status", "blocked").select("id")
+  if (error) throw new Error(error.message)
+  log(`inHere unblocked (was: ${was.blocked_at ? `${was.blocked_at} · ${was.reason}` : "not blocked"}); ${data?.length || 0} job(s) back on the queue`)
+  process.exit(0)
+}
+
 const url = opt("url")
 if (!url) {
   console.error('usage: node scripts/inbox-agent/fetch/cli.mjs --url "<link>" [--code 1234] [--headed] [--out /tmp/dir] [--no-new-link]\n       node scripts/inbox-agent/fetch/cli.mjs --login --headed')
@@ -68,7 +86,7 @@ if (!provider) {
 const jobId = `cli-${Date.now()}`
 const out = opt("out") || path.join("/tmp/inbox-fetch", jobId, "files")
 log(`provider ${provider} · job ${jobId} · out ${out}`)
-const r = await fetchDocuments({ url, provider, accessCode: opt("code"), jobId, log, headed: argv.includes("--headed"), sendNewLink: !argv.includes("--no-new-link") })
+const r = await fetchDocuments({ url, provider, accessCode: opt("code"), jobId, log, headed: argv.includes("--headed"), sendNewLink: !argv.includes("--no-new-link"), expect: opt("expect") ? [opt("expect")] : [] })
 if (!r.ok) {
   log(`FAILED: ${r.error}${r.needs ? ` (needs: ${r.needs})` : ""}`)
   if (r.screenshots?.length) log(`last screenshot: ${r.screenshots.at(-1)}`)
