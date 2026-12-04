@@ -87,6 +87,11 @@ export { CARD_LINE }
 // rows keep theirs, so the card shows both campaigns), and the cluster
 // counts for both campaigns. Both A/B lines (418-6294 = A, 418-8450 = B).
 export const SOURCE_OVERRIDE_NUMBERS = new Set(["+14084186294", "+14084188450"])
+// Reused lines (2026-12-03): MFM-A / MFM-B print again on MF January 2027.
+// They are not in SOURCE_OVERRIDE_NUMBERS: they override only once a campaign
+// declaring their label (campaigns.line_label) has started — see
+// lineLabelCampaign in lib/campaigns. Before that first drop the intake is
+// exactly today's: a returning caller keeps their inherited source.
 
 // Lines where Jackie answers the calls Ryan misses (Ryan, 2026-11-03: no more
 // coin flip): every number printed on mail — NOO Q4 A/B, MFM-A/B, and the
@@ -138,6 +143,13 @@ export interface IntakeStatusInput {
   priorSource?: string | null
   /** Any row in the cluster has is_dnc = true (see clusterHasDnc). */
   clusterDnc: boolean
+  /**
+   * Reused lines (2026-12-03): the caller's latest inbound row is already in
+   * the started campaign's family — same letter, keep their status. Labels
+   * can't tell (MFM-A was April's label too), so the line override passes
+   * this instead of relying on priorSource.
+   */
+  alreadyAnswered?: boolean
 }
 
 export interface IntakeStatusDecision {
@@ -150,7 +162,7 @@ export interface IntakeStatusDecision {
 
 /** Pure: what status / is_junk the new intake row gets. */
 export function resolveIntakeStatus(input: IntakeStatusInput): IntakeStatusDecision {
-  if (!input.override || !input.hasPriorRow || input.clusterDnc || isSourceOverrideLabel(input.priorSource)) {
+  if (!input.override || !input.hasPriorRow || input.clusterDnc || isSourceOverrideLabel(input.priorSource) || input.alreadyAnswered) {
     return { status: input.inheritedStatus, isJunk: undefined, reset: false }
   }
   return { status: "new", isJunk: false, reset: input.inheritedStatus !== "new" }

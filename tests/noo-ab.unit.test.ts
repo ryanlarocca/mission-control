@@ -110,7 +110,9 @@ describe("autoLinkMailRecord on an A/B child campaign", () => {
   const LEAD = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   const RECORD = { id: "rec-1", campaign_id: PARENT, record_id: "SC-000123", owner_name: "Donald Teixeira", site_address: "860 24th Ave", site_city: "Santa Cruz", site_zip: "95062", mail_address: "PO Box 1", mail_city: "Aptos", mail_zip: "95003", county: "Santa Cruz", arm: "A", batch: 1, is_seed: false, piece: "B", tenure_bucket: null, imp_tercile: null, any_signal: null, estate_language: null, family_transfer: null, out_of_state: null, multi_parcel_personal: null, site_city_norm: "SANTA CRUZ", mail_city_norm: "APTOS" }
 
-  function scenario(opts: { campaignRow: { id: string; parent_campaign_id: string | null; piece: string | null } | null; leadCampaignId: string | null; recordPiece: string | null }) {
+  // startedLists (2026-12-03): the lists whose mailing has started. Default =
+  // production today: the NOO Q4 parent, first drop 2026-10-27.
+  function scenario(opts: { campaignRow: { id: string; parent_campaign_id: string | null; piece: string | null } | null; leadCampaignId: string | null; recordPiece: string | null; started?: { id: string; first_drop_date: string }[] }) {
     const log: Call[] = []
     const sb = fakeSupabase(c => {
       if (c.table === "leads" && has(c, "maybeSingle")) {
@@ -118,6 +120,7 @@ describe("autoLinkMailRecord on an A/B child campaign", () => {
       }
       if (c.table === "leads" && has(c, "update")) return { data: [{ id: LEAD }] }
       if (c.table === "leads") return { data: [] } // sibling lookup: nobody linked yet
+      if (c.table === "campaigns" && has(c, "lte")) return { data: opts.started ?? [{ id: PARENT, first_drop_date: "2026-10-27" }] }
       if (c.table === "campaigns") return { data: opts.campaignRow }
       if (c.table === "mail_records") {
         const scoped = eqValue(c, "campaign_id")
@@ -179,15 +182,36 @@ describe("autoLinkMailRecord on an A/B child campaign", () => {
     // first the probe on the child's own scope (no list there) …
     expect(scoped[0]).toBe(CHILD_A)
     // … then an open search across lists (2026-11-09): a campaign without a
-    // loaded list can't place the house, so it never scopes to one
-    expect(scoped.slice(1).every(v => v === undefined)).toBe(true)
+    // loaded list can't place the house, so it never scopes to one. Since
+    // 2026-12-03 "every list" = every STARTED list (.in, never .eq) …
+    const open = log.filter(c => c.table === "mail_records").slice(1).filter(q => eqValue(q, "campaign_id") === undefined)
+    expect(open.length).toBeGreaterThan(0)
+    for (const q of open) expect(q.chain.find(st => st[0] === "in")?.[1]).toEqual(["campaign_id", [PARENT]])
+    // … and the per-list guess (guessAcrossLists) only ever names a started list.
+    expect(scoped.slice(1).every(v => v === undefined || v === PARENT)).toBe(true)
   })
 
   it("skips the scoping lookup for an unattributed lead and searches every list", async () => {
     const { sb, log } = scenario({ campaignRow: null, leadCampaignId: null, recordPiece: "A" })
     await autoLinkMailRecord(sb, LEAD)
     expect(log.some(c => c.table === "campaigns" && eqValue(c, "id") !== undefined)).toBe(false)
-    for (const q of log.filter(c => c.table === "mail_records")) expect(eqValue(q, "campaign_id")).toBeUndefined()
+    // Open search over the started lists (.in), then the per-list guess on each.
+    for (const q of log.filter(c => c.table === "mail_records")) {
+      const eq = eqValue(q, "campaign_id")
+      if (eq === undefined) expect(q.chain.find(st => st[0] === "in")?.[1]).toEqual(["campaign_id", [PARENT]])
+      else expect(eq).toBe(PARENT)
+    }
+  })
+
+  it("never searches a list whose mailing hasn't started — not even from its own campaign (2026-12-03)", async () => {
+    const { sb, log } = scenario({ campaignRow: { id: CHILD_A, parent_campaign_id: PARENT, piece: "A" }, leadCampaignId: CHILD_A, recordPiece: "A", started: [] })
+    const result = await autoLinkMailRecord(sb, LEAD)
+    expect(result?.record ?? null).toBeNull()
+    // Only the "does this campaign have a list?" probe touches mail_records.
+    const recordQueries = log.filter(c => c.table === "mail_records")
+    expect(recordQueries).toHaveLength(1)
+    expect(recordQueries[0].chain.some(st => st[0] === "select" && st[1][0] === "id")).toBe(true)
+    expect(log.some(c => c.table === "leads" && has(c, "update") && arg(c, "update")[0] && (arg(c, "update")[0] as Record<string, unknown>).mail_record_id)).toBe(false)
   })
 })
 

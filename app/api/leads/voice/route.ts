@@ -248,7 +248,7 @@ export async function POST(request: Request) {
         : await Promise.all([
             sb
               .from("leads")
-              .select("id, source, source_type, drip_campaign_type, status")
+              .select("id, source, source_type, drip_campaign_type, status, campaign_id")
               .eq("caller_phone", callerPhone)
               .not("twilio_number", "is", null)
               .order("created_at", { ascending: false })
@@ -273,13 +273,22 @@ export async function POST(request: Request) {
       // response to the new letter is a new lead (§6, 2026-10-21) — "new",
       // is_junk false, unless any row in the cluster is DNC (DNC wins and
       // today's inheritance applies). Legacy lines inherit as before.
-      const overrideSource = SOURCE_OVERRIDE_NUMBERS.has(twilioNumber)
+      // A reused line (MFM-A / MFM-B, 2026-12-03) overrides the same way once
+      // the newer campaign declaring its label has started; before that this
+      // is null and the intake is exactly as before.
+      let lineCampaign: { id: string; familyIds: string[] } | null = null
+      if (existingRow && !SOURCE_OVERRIDE_NUMBERS.has(twilioNumber)) {
+        const { lineLabelCampaign } = await import("@/lib/campaigns")
+        lineCampaign = await lineLabelCampaign(sb, source, new Date())
+      }
+      const overrideSource = SOURCE_OVERRIDE_NUMBERS.has(twilioNumber) || !!lineCampaign
       const intake = resolveIntakeStatus({
         override: overrideSource,
         hasPriorRow: !!existingRow,
         inheritedStatus,
         priorSource: existingRow?.source ?? null,
         clusterDnc: overrideSource && existingRow ? dnc : false,
+        alreadyAnswered: lineCampaign ? lineCampaign.familyIds.includes(String(existingRow?.campaign_id ?? "")) : undefined,
       })
       resetToNew = intake.reset
       const insertRow: Record<string, unknown> = {

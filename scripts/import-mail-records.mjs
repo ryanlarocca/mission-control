@@ -13,6 +13,13 @@
 // this campaign, campaigns.piece set) pieces_sent = mailed non-seed rows with
 // that `piece`. Reconciliation prints the per-piece counts.
 // Upsert key (campaign_id, record_id) — re-running is safe.
+//
+// Several lists (2026-12-03): any number of campaigns may have a list loaded.
+// A list is inert until its campaign's first_drop_date (set by
+// scripts/stamp-arrived.mjs --drop on the first batch): intake never searches,
+// links or credits it before then (lib/mailMatch startedLists). The letter
+// page columns (scan_code, printed_name, owned_since, units, latitude,
+// longitude) come from CSV headers of the same name.
 import fs from "node:fs"
 import { createClient } from "@supabase/supabase-js"
 import { normStreet, normCity, normSurname, normName } from "../lib/mailNorm.ts"
@@ -36,11 +43,14 @@ const MAP = {
   owner_type: "owner_type", po_box: "po_box", managed: "managed", out_of_county: "out_of_county", parcel_count: "parcel_count", parcels: "parcels",
   estate_language: "estate_language", family_transfer: "family_transfer", out_of_state: "out_of_state", multi_parcel_personal: "multi_parcel_personal", any_signal: "any_signal",
   "Sale Date": "sale_date", "Sales Price": "sales_price", "Year Built": "year_built", "Assessed Improve Percent": "assessed_improve_pct",
+  // Letter page (MF January 2027): one row = one letter, the typed site
+  // columns are the building that letter names.
+  scan_code: "scan_code", printed_name: "printed_name", owned_since: "owned_since", units: "units", latitude: "latitude", longitude: "longitude",
 }
 const REQUIRED = ["record_id", "arm", "batch", "is_seed", "Parcel Number", "Owner Name", "Site Address", "Site Address City", "Site Address Zip", "Full Mail Address", "Mail Address City", "Mail Address State", "Mail Address Zip", "source_county"]
 const BOOL = new Set(["is_seed", "po_box", "managed", "out_of_county", "estate_language", "family_transfer", "out_of_state", "multi_parcel_personal", "any_signal"])
-const INT = new Set(["batch", "parcel_count", "year_built"])
-const NUM = new Set(["tenure_years", "sales_price", "assessed_improve_pct"])
+const INT = new Set(["batch", "parcel_count", "year_built", "owned_since", "units"])
+const NUM = new Set(["tenure_years", "sales_price", "assessed_improve_pct", "latitude", "longitude"])
 const bool = (v) => /^(true|t|1|y|yes)$/i.test(String(v).trim())
 const num = (v) => { const s = String(v).trim(); if (!s) return null; const n = Number(s); return Number.isFinite(n) ? n : null }
 const date = (v) => { const m = String(v).trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[1]}-${m[2]}` : null }
@@ -80,6 +90,20 @@ const badArm = records.filter((r) => !ARMS.has(r.arm))
 if (badArm.length) { console.error(`${badArm.length} rows with an arm outside A/B/C/none/seed, e.g. ${badArm[0].arm}`); process.exit(1) }
 const dupIds = records.map((r) => r.record_id).filter((v, i, a) => a.indexOf(v) !== i)
 if (dupIds.length) { console.error("Duplicate record_id in file:", dupIds.slice(0, 5)); process.exit(1) }
+// Letter codes: 7 characters, lowercase letters + digits, unique ignoring case
+// (the page looks them up case-insensitively; the table has a unique index on
+// lower(scan_code) across every list).
+for (const r of records) if (r.scan_code) r.scan_code = r.scan_code.toLowerCase()
+const codes = records.filter((r) => r.scan_code).map((r) => r.scan_code)
+const badCode = codes.filter((c) => !/^[a-z0-9]{7}$/.test(c))
+if (badCode.length) { console.error(`${badCode.length} scan_code values are not 7 letters/digits, e.g. ${JSON.stringify(badCode[0])}`); process.exit(1) }
+const lowerCodes = codes.map((c) => c.toLowerCase())
+const dupCodes = lowerCodes.filter((v, i, a) => a.indexOf(v) !== i)
+if (dupCodes.length) { console.error("Duplicate scan_code in file:", dupCodes.slice(0, 5)); process.exit(1) }
+const badYear = records.filter((r) => r.owned_since != null && (r.owned_since < 1850 || r.owned_since > new Date().getFullYear()))
+if (badYear.length) { console.error(`${badYear.length} owned_since values outside 1850..this year, e.g. ${badYear[0].owned_since}`); process.exit(1) }
+const badGeo = records.filter((r) => (r.latitude != null) !== (r.longitude != null) || (r.latitude != null && (Math.abs(r.latitude) > 90 || Math.abs(r.longitude) > 180)))
+if (badGeo.length) { console.error(`${badGeo.length} rows with a half or impossible latitude/longitude, e.g. record ${badGeo[0].record_id}`); process.exit(1) }
 
 const tally = (rows) => { const t = {}; for (const r of rows) { (t[r.arm] ??= {})[r.batch ?? "null"] = ((t[r.arm] ??= {})[r.batch ?? "null"] ?? 0) + 1 } return t }
 // Key order is not part of the contract (pandas emits arms alphabetically, the tally in file order).
@@ -93,6 +117,7 @@ const mailed = records.filter(isMailed).length
 console.log(`file: ${records.length} rows · mailed non-seed ${mailed} · seeds ${records.filter((r) => r.is_seed).length}`)
 console.log("by arm × batch:", JSON.stringify(fileTally))
 console.log("mailed by piece:", JSON.stringify(filePieces))
+if (codes.length) console.log(`letter codes: ${codes.length} (by arm ${JSON.stringify(records.filter((r) => r.scan_code).reduce((a, r) => ((a[`${r.arm}/${r.piece ?? "-"}`] = (a[`${r.arm}/${r.piece ?? "-"}`] ?? 0) + 1), a), {}))})`)
 if (expectPath) {
   const expect = JSON.parse(fs.readFileSync(expectPath, "utf8"))
   if (JSON.stringify(canon(expect)) !== JSON.stringify(canon(fileTally))) { console.error("RECONCILE FAIL: --expect does not match the file\nexpected", JSON.stringify(expect)); process.exit(2) }
@@ -101,18 +126,17 @@ if (expectPath) {
 if (!commit) { console.log("dry run — add --commit to write"); process.exit(0) }
 
 const sb = createClient(process.env.LRG_SUPABASE_URL, process.env.LRG_SUPABASE_SERVICE_KEY, { auth: { persistSession: false } })
-// One list at a time until the second-list work ships (briefs/
-// BRIEF_MAILER_CREDIT_RULE_2026-11-09.md, Phase 2): with two lists loaded a
-// house on both comes back as two candidates (no auto-link), every person's
-// link is overwritten person-wide, and the old list's segments lose its
-// responders. Re-importing the SAME campaign is still fine.
+// The one-list guard is gone (2026-12-03, second list): several lists are
+// fine once lib/mailMatch searches started lists only and credit is per row
+// (leads.credit_record_id). Say whether this list is live yet.
 {
-  const { data: other, error } = await sb.from("mail_records").select("campaign_id").neq("campaign_id", campaign).limit(1)
-  if (error) { console.error(`list check failed: ${error.message}`); process.exit(3) }
-  if (other && other.length) {
-    console.error(`REFUSED: campaign ${other[0].campaign_id} already has a mailing list loaded. A second list needs the Phase 2 work in briefs/BRIEF_MAILER_CREDIT_RULE_2026-11-09.md first.`)
-    process.exit(4)
-  }
+  const { data: c, error } = await sb.from("campaigns").select("name, first_drop_date, parent_campaign_id").eq("id", campaign).maybeSingle()
+  if (error) { console.error(`campaign check failed: ${error.message}`); process.exit(3) }
+  if (!c) { console.error(`REFUSED: no campaign ${campaign}`); process.exit(4) }
+  if (c.parent_campaign_id) { console.error(`REFUSED: ${c.name} is an A/B child — load the list on its parent ${c.parent_campaign_id}`); process.exit(4) }
+  console.log(c.first_drop_date
+    ? `campaign ${c.name}: mailing started ${c.first_drop_date} — intake searches this list`
+    : `campaign ${c.name}: not started (no first_drop_date) — the list is inert until stamp-arrived --drop sets it`)
 }
 for (let i = 0; i < records.length; i += 500) {
   const { error } = await sb.from("mail_records").upsert(records.slice(i, i + 500), { onConflict: "campaign_id,record_id" })

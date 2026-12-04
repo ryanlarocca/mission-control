@@ -11,16 +11,29 @@
 // arm = 'none' rows, so an "in the list but not mailed" caller is visible.
 // A/B piece children (2026-10-12) search their parent's list — see
 // mailSearchCampaignId.
+//
+// Two lists (2026-12-03, briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md
+// Task 1): only lists whose campaign has STARTED (campaigns.first_drop_date
+// on or before today, Pacific) are ever searched by intake. A list loaded
+// before its mailing is inert: never searched, never a candidate, never
+// linked or credited here — only a manual pick on the card or a scanned
+// letter code (auto_code) links to it. Among started lists the newest wins:
+// a house on two lists links to the newer one (a mailed record outranks
+// arm 'none'), and a person linked to an older list's record moves to the
+// newer list's record when they next come in (moveToNewerList). Manual and
+// rejected links are never touched.
 import type { SupabaseClient } from "@supabase/supabase-js"
 import { creditMailPerson, WEBSITE_LINE } from "./mailCredit"
 import { isAnonymousCaller } from "./anonymous"
+import { pacificDate } from "./pacificDate"
 import { SUFFIX, UNIT_RE, NAME_SUFFIX, TRUST_WORDS, normText, normStreet, normCity, normSurname, normName, normApn, parseFreeAddress, DIRECTIONALS, normStreetDir, ownerNameTokens } from "./mailNorm"
 export { normText, normStreet, normCity, normSurname, normName, normApn, parseFreeAddress, DIRECTIONALS, normStreetDir, ownerNameTokens } from "./mailNorm"
 
 // auto_parcel (2026-11-09): the address is one of a multi-parcel owner's
 // other houses (mail_records.parcels). rejected: Ryan unlinked the match on
 // the card — never auto-link this person again.
-export type MailMatchMethod = "auto_address" | "auto_mail_address" | "auto_surname" | "auto_soundalike" | "auto_parcel" | "auto_letter_name" | "manual" | "rejected"
+// auto_code (2026-12-03): the owner scanned the QR code printed on their own letter.
+export type MailMatchMethod = "auto_address" | "auto_mail_address" | "auto_surname" | "auto_soundalike" | "auto_parcel" | "auto_letter_name" | "auto_code" | "manual" | "rejected"
 
 export const MAIL_RECORD_LITE_COLUMNS =
   "id, campaign_id, record_id, owner_name, site_address, site_city, site_zip, mail_address, mail_city, mail_zip, county, arm, batch, is_seed, piece, tenure_bucket, imp_tercile, any_signal, estate_language, family_transfer, out_of_state, multi_parcel_personal, prior_pieces"
@@ -312,13 +325,28 @@ export async function suggestByLetterName(
  */
 export async function suggestMailRecord(
   sb: SupabaseClient,
-  input: { campaignId: string | null; propertyAddress: string | null; name: string | null }
+  input: {
+    campaignId: string | null
+    propertyAddress: string | null
+    name: string | null
+    /**
+     * With campaignId null: search only these lists (the started ones,
+     * newest first — see startedLists). Undefined = every list (the card's
+     * manual search). Exact matches only, as with a null campaignId; a house
+     * found on several of these lists goes to the newest (pickHouseAcrossLists).
+     */
+    lists?: StartedList[]
+  }
 ): Promise<MailMatchResult> {
   const cols = `${MAIL_RECORD_LITE_COLUMNS}, site_city_norm, mail_city_norm`
+  const lists = input.campaignId ? undefined : input.lists
+  if (lists && !lists.length) return { record: null, method: null, candidates: [] }
+  const listIds = lists?.map(l => l.id)
+  const rank = new Map((lists ?? []).map((l, i) => [l.id, i] as [string, number]))
+  const scoped = <Q extends { eq: (c: string, v: string) => Q; in: (c: string, v: string[]) => Q }>(q: Q): Q =>
+    input.campaignId ? q.eq("campaign_id", input.campaignId) : listIds ? q.in("campaign_id", listIds) : q
   const fetchBy = async (col: string, value: string): Promise<MatchRow[]> => {
-    let q = sb.from("mail_records").select(cols).eq(col, value).limit(50)
-    if (input.campaignId) q = q.eq("campaign_id", input.campaignId)
-    const { data } = await q
+    const { data } = await scoped(sb.from("mail_records").select(cols).eq(col, value).limit(50))
     return (data ?? []) as unknown as MatchRow[]
   }
 
@@ -331,7 +359,12 @@ export async function suggestMailRecord(
       const all = await fetchBy(col, addr.street)
       const rows = cityFilter(all, addr.city, side)
       if (rows.length === 1) return { record: strip(rows)[0], method, candidates: [] }
-      if (rows.length > 1) return { record: null, method: null, candidates: strip(rows).slice(0, CANDIDATE_CAP) }
+      if (rows.length > 1) {
+        // The same house on two started lists: the newest list's letter.
+        const pick = lists ? pickHouseAcrossLists(rows, rank) : null
+        if (pick) return { record: strip([pick])[0], method, candidates: [] }
+        return { record: null, method: null, candidates: strip(rows).slice(0, CANDIDATE_CAP) }
+      }
       // Transcription mishears city names (2026-11-03: "Los Gatos" → "Las
       // Vegas"; we don't buy outside the Bay Area). Within one mailed list,
       // a street number + name that hits exactly one house is that house.
@@ -345,7 +378,7 @@ export async function suggestMailRecord(
   // ("342-39-031 1257 Woodview Ter, Los Altos | …"); 1,567 mailed records
   // carry 2+ parcels (2026-11-09). Exact street (+ city) only.
   if (addr.hasNumber) {
-    const parcelHit = await parcelMatch(sb, input.campaignId, addr)
+    const parcelHit = await parcelMatch(sb, input.campaignId, addr, lists)
     if (parcelHit) return { record: parcelHit, method: "auto_parcel", candidates: [] }
   }
 
@@ -383,9 +416,7 @@ export async function suggestMailRecord(
     const patterns = streetWords.length >= 2 ? [`% ${addr.street}`] : [`% ${addr.street} %`, `% ${addr.street}`]
     const seen = new Set<string>()
     for (const pattern of patterns) {
-      let q = sb.from("mail_records").select(cols).like("site_street_norm", pattern).limit(50)
-      if (input.campaignId) q = q.eq("campaign_id", input.campaignId)
-      const { data } = await q
+      const { data } = await scoped(sb.from("mail_records").select(cols).like("site_street_norm", pattern).limit(50))
       for (const r of (data ?? []) as unknown as MatchRow[]) if (!seen.has(r.id)) { seen.add(r.id); onStreet.push(r) }
     }
     onStreet = cityFilter(onStreet, addr.city, "site")
@@ -401,9 +432,7 @@ export async function suggestMailRecord(
     // Avelar was offered a different Avelar (2026-11-25): read every name
     // on the letter.
     const first = await fetchBy("owner_surname_norm", surname)
-    let q = sb.from("mail_records").select(`${cols}, owner_name_norm`).like("owner_name_norm", `% ${surname}%`).limit(50)
-    if (input.campaignId) q = q.eq("campaign_id", input.campaignId)
-    const { data: more } = await q
+    const { data: more } = await scoped(sb.from("mail_records").select(`${cols}, owner_name_norm`).like("owner_name_norm", `% ${surname}%`).limit(50))
     const have = new Set(first.map(r => r.id))
     const others = ((more ?? []) as unknown as (MatchRow & { owner_name_norm?: string | null })[])
       .filter(r => !have.has(r.id) && ownerNameTokens(r.owner_name).includes(surname))
@@ -428,22 +457,226 @@ export function parseParcelEntry(entry: string): { street: string; city: string 
 async function parcelMatch(
   sb: SupabaseClient,
   campaignId: string | null,
-  addr: { street: string; city: string }
+  addr: { street: string; city: string },
+  lists?: StartedList[]
 ): Promise<MailRecordLite | null> {
   const { num } = streetParts(addr.street)
   const word = addr.street.split(" ").slice(1).filter(w => w.length >= 3 && !STREET_SUFFIXES.has(w)).sort((a, b) => b.length - a.length)[0]
   if (!num || !word) return null
   let q = sb.from("mail_records").select(`${MAIL_RECORD_LITE_COLUMNS}, parcels`).ilike("parcels", `%${num} %${word}%`).limit(50)
   if (campaignId) q = q.eq("campaign_id", campaignId)
+  else if (lists) q = q.in("campaign_id", lists.map(l => l.id))
   const { data } = await q
   const hits = ((data ?? []) as (MailRecordLite & { parcels: string | null })[]).filter(r =>
     String(r.parcels ?? "").split("|").some(e => {
       const pe = parseParcelEntry(e)
       return !!pe && pe.street === addr.street && (!addr.city || !pe.city || pe.city === addr.city)
     }))
-  if (hits.length !== 1) return null
+  if (hits.length !== 1) {
+    // One owner's other building on two started lists: group by the letter's
+    // owner + mailing address (the parcels text is the owner's, not a house).
+    if (hits.length > 1 && !campaignId && lists) {
+      const rank = new Map(lists.map((l, i) => [l.id, i] as [string, number]))
+      const pick = pickAcrossLists(hits, rank, r => `${normName(r.owner_name)}|${normStreet(r.mail_address)}`)
+      if (pick) { const { parcels: _p, ...rest } = pick; return rest }
+    }
+    return null
+  }
   const { parcels: _p, ...rest } = hits[0]
   return rest
+}
+
+// ── Several lists (2026-12-03) ─────────────────────────────────────────────
+
+export interface StartedList {
+  /** The list's (parent) campaign id — mail_records.campaign_id. */
+  id: string
+  first_drop_date: string
+}
+
+/**
+ * Lists whose mailing has started (first_drop_date on or before `today`,
+ * Pacific), newest first. Top-level campaigns only: a list lives on its
+ * parent. Empty on a query error — callers then search nothing rather than a
+ * list that hasn't started.
+ */
+export async function startedLists(sb: SupabaseClient, today: string = pacificDate(new Date())): Promise<StartedList[]> {
+  const { data, error } = await sb
+    .from("campaigns")
+    .select("id, first_drop_date")
+    .is("parent_campaign_id", null)
+    .not("first_drop_date", "is", null)
+    .lte("first_drop_date", today)
+    .order("first_drop_date", { ascending: false })
+    .limit(20)
+  if (error || !Array.isArray(data)) return []
+  return (data as { id: string; first_drop_date: string | null }[])
+    .filter((r): r is StartedList => !!r.first_drop_date && r.first_drop_date <= today)
+    .sort((a, b) => b.first_drop_date.localeCompare(a.first_drop_date))
+}
+
+function isMailedLite(r: { arm?: string | null; is_seed?: boolean | null }): boolean {
+  return !r.is_seed && (r.arm === "A" || r.arm === "B" || r.arm === "C")
+}
+
+/**
+ * Several hits that may be the same thing on different lists. When they span
+ * two or more lists and all share one `key`, the winner is a mailed record
+ * over arm 'none' / a seed, then the newest list (lowest rank) — and only if
+ * that list holds exactly one of them. Anything else (one list, two keys, an
+ * unknown list) → null: the caller keeps today's "candidates" answer.
+ */
+export function pickAcrossLists<T extends { campaign_id: string; arm?: string | null; is_seed?: boolean | null }>(
+  rows: T[],
+  rank: Map<string, number>,
+  key: (r: T) => string
+): T | null {
+  if (rows.length < 2) return null
+  if (new Set(rows.map(r => r.campaign_id)).size < 2) return null
+  if (rows.some(r => !rank.has(r.campaign_id))) return null
+  if (new Set(rows.map(key)).size !== 1) return null
+  const pool = rows.some(isMailedLite) ? rows.filter(isMailedLite) : rows
+  const best = Math.min(...pool.map(r => rank.get(r.campaign_id) as number))
+  const top = pool.filter(r => rank.get(r.campaign_id) === best)
+  return top.length === 1 ? top[0] : null
+}
+
+/** The same house = the same site street + city on the letter. */
+export function houseKey(r: { site_address?: string | null; site_city?: string | null }): string {
+  return `${normStreet(r.site_address)}|${normCity(r.site_city)}`
+}
+
+export function pickHouseAcrossLists<T extends MailRecordLite>(rows: T[], rank: Map<string, number>): T | null {
+  return pickAcrossLists(rows, rank, houseKey)
+}
+
+interface HouseRow extends MailRecordLite {
+  parcel_number?: string | null
+  site_street_norm?: string | null
+  site_city_norm?: string | null
+  parcels?: string | null
+}
+
+/**
+ * Pure: the newer list's record for the house an older record names, in the
+ * brief's order — parcel number, then street + city, then a newer letter
+ * whose `parcels` (the owner's other buildings) carries this street + city.
+ * Within a step a mailed record outranks arm 'none'; more than one left →
+ * no move (never a guess). `via` says which step found it.
+ */
+export function findHouseOnList(
+  old: Pick<HouseRow, "parcel_number" | "site_address" | "site_city">,
+  rows: HouseRow[]
+): { record: HouseRow; via: "parcel" | "street" | "parcels" } | null {
+  const one = (hits: HouseRow[]): HouseRow | null => {
+    const pool = hits.some(isMailedLite) ? hits.filter(isMailedLite) : hits
+    return pool.length === 1 ? pool[0] : null
+  }
+  const apn = normApn(old.parcel_number)
+  if (apn) {
+    const hit = one(rows.filter(r => normApn(r.parcel_number) === apn))
+    if (hit) return { record: hit, via: "parcel" }
+  }
+  const street = normStreet(old.site_address)
+  const city = normCity(old.site_city)
+  if (!street) return null
+  const sameStreet = rows.filter(r => (r.site_street_norm ?? normStreet(r.site_address)) === street && (r.site_city_norm ?? normCity(r.site_city)) === city)
+  const hit = one(sameStreet)
+  if (hit) return { record: hit, via: "street" }
+  if (sameStreet.length) return null
+  const inParcels = rows.filter(r => String(r.parcels ?? "").split("|").some(e => {
+    const pe = parseParcelEntry(e)
+    return !!pe && pe.street === street && (!city || !pe.city || pe.city === city)
+  }))
+  const viaParcels = one(inParcels)
+  return viaParcels ? { record: viaParcels, via: "parcels" } : null
+}
+
+/**
+ * A person linked to an older list's record came in again after a newer
+ * list containing their house started: the person-wide link moves to the
+ * newer record (the credit step then gives the newer mailing the rows from
+ * its start on; older rows keep theirs through credit_record_id). Manual /
+ * rejected links never move; a record on a list that hasn't started (a manual
+ * or scanned link) never moves. Returns the new record, or null.
+ */
+async function moveToNewerList(
+  sb: SupabaseClient,
+  lead: ClusterIdentityLite,
+  current: { recordId: string; method: MailMatchMethod | null }
+): Promise<MailRecordLite | null> {
+  if (!current.method || current.method === "manual" || current.method === "rejected") return null
+  const lists = await startedLists(sb)
+  if (lists.length < 2) return null
+  const { data: oldRaw } = await sb
+    .from("mail_records")
+    .select(`${MAIL_RECORD_LITE_COLUMNS}, parcel_number`)
+    .eq("id", current.recordId)
+    .maybeSingle()
+  const old = oldRaw as (MailRecordLite & { parcel_number: string | null }) | null
+  if (!old) return null
+  const oldList = lists.find(l => l.id === old.campaign_id)
+  if (!oldList) return null
+  const newer = lists.filter(l => l.first_drop_date > oldList.first_drop_date)
+  const street = normStreet(old.site_address)
+  for (const list of newer) {
+    const cols = `${MAIL_RECORD_LITE_COLUMNS}, parcel_number, site_street_norm, site_city_norm, parcels`
+    const rows: HouseRow[] = []
+    const apn = old.parcel_number?.trim()
+    if (apn) {
+      const { data } = await sb.from("mail_records").select(cols).eq("campaign_id", list.id).eq("parcel_number", apn).limit(20)
+      rows.push(...((data ?? []) as unknown as HouseRow[]))
+    }
+    if (street) {
+      const { data } = await sb.from("mail_records").select(cols).eq("campaign_id", list.id).eq("site_street_norm", street).limit(20)
+      rows.push(...((data ?? []) as unknown as HouseRow[]).filter(r => !rows.some(x => x.id === r.id)))
+      const { num } = streetParts(street)
+      const word = street.split(" ").slice(1).filter(w => w.length >= 3 && !STREET_SUFFIXES.has(w)).sort((a, b) => b.length - a.length)[0]
+      if (num && word) {
+        const { data: p } = await sb.from("mail_records").select(cols).eq("campaign_id", list.id).ilike("parcels", `%${num} %${word}%`).limit(50)
+        rows.push(...((p ?? []) as unknown as HouseRow[]).filter(r => !rows.some(x => x.id === r.id)))
+      }
+    }
+    const hit = findHouseOnList(old, rows)
+    if (!hit) continue
+    await pinCreditToRecord(sb, lead, old)
+    // A weak link stays weak (no credit until Ryan confirms); a strong one is
+    // the same house found by its address.
+    const strongOld = !(current.method === "auto_mail_address" || current.method === "auto_surname")
+    const method: MailMatchMethod = !strongOld ? current.method : hit.via === "parcels" ? "auto_parcel" : "auto_address"
+    const { parcel_number: _a, site_street_norm: _b, site_city_norm: _c, parcels: _d, ...rec } = hit.record
+    await linkMailRecordToCluster(sb, lead, rec.id, method, null, rec.prior_pieces ?? null)
+    console.log(`[mail-match] lead ${lead.id}: moved from record ${old.record_id} to the newer list's ${rec.record_id} (${hit.via})`)
+    return rec
+  }
+  return null
+}
+
+/**
+ * Before a person's link leaves a record for another list's: their rows
+ * credited to that record's mailing family that don't yet name a record get
+ * credit_record_id = it (rows credited between the 2026-12-03 migration and
+ * this code's deploy), so the old list keeps them. Best-effort.
+ */
+export async function pinCreditToRecord(sb: SupabaseClient, lead: ClusterIdentityLite, record: { id: string; campaign_id: string }): Promise<void> {
+  const { data: fam } = await sb.from("campaigns").select("id").or(`id.eq.${record.campaign_id},parent_campaign_id.eq.${record.campaign_id}`)
+  const famIds = Array.isArray(fam) ? fam.map(c => (c as { id: string }).id) : []
+  if (!famIds.length) return
+  const { error } = await sb
+    .from("leads")
+    .update({ credit_record_id: record.id })
+    .or(clusterOrs(lead, true).join(","))
+    .in("campaign_id", famIds)
+    .is("credit_record_id", null)
+  if (error) console.warn(`[mail-match] pin to record ${record.id} failed for ${lead.id}: ${error.message}`)
+}
+
+function clusterOrs(lead: ClusterIdentityLite, withId = false): string[] {
+  const ors: string[] = withId ? [`id.eq.${lead.id}`] : []
+  if (lead.caller_phone && !isAnonymousCaller(lead.caller_phone)) ors.push(`caller_phone.eq.${lead.caller_phone}`)
+  if (lead.gmail_thread_id) ors.push(`gmail_thread_id.eq.${lead.gmail_thread_id}`)
+  if (lead.email) ors.push(`email.eq.${lead.email.toLowerCase()}`)
+  return ors
 }
 
 export interface ClusterIdentityLite {
@@ -589,6 +822,14 @@ async function autoLinkInner(sb: SupabaseClient, leadId: string, opts: { alert?:
       .limit(1)
     if (sib && sib.length) {
       await linkMailRecordToCluster(sb, lead, sib[0].mail_record_id, (sib[0].mail_match_method as MailMatchMethod) ?? "manual")
+      // A newer list with their house has started since they were linked:
+      // the person moves to the newer letter (2026-12-03).
+      try {
+        const moved = await moveToNewerList(sb, lead, { recordId: sib[0].mail_record_id, method: (sib[0].mail_match_method as MailMatchMethod) ?? null })
+        if (moved) return { record: moved, method: null, candidates: [] }
+      } catch (e) {
+        console.warn("[mail-match] newer-list check failed:", e instanceof Error ? e.message : String(e))
+      }
       // A returning caller's new row can mishear the street all over again;
       // same house number as the linked record = the same house.
       if (lead.property_address) {
@@ -631,14 +872,18 @@ async function autoLinkInner(sb: SupabaseClient, leadId: string, opts: { alert?:
   }
   const ownScope = mailSearchCampaignId(campaign, lead.campaign_id ?? null)
   // A campaign whose list was never loaded (MFM, older drops) can't place the
-  // house: search every list instead, exact matches only.
+  // house: search the started lists instead, exact matches only. A list whose
+  // mailing hasn't started is never searched (2026-12-03), not even from its
+  // own campaign.
   let scope = ownScope
   if (ownScope) {
     const { data: any } = await sb.from("mail_records").select("id").eq("campaign_id", ownScope).limit(1)
     if (!any?.length) scope = null
   }
+  const lists = await startedLists(sb)
+  if (scope && !lists.some(l => l.id === scope)) scope = null
   const letterDoor = scope !== null
-  let raw = await suggestMailRecord(sb, { campaignId: scope, propertyAddress: address, name: lead.name })
+  let raw = await suggestMailRecord(sb, { campaignId: scope, propertyAddress: address, name: lead.name, lists: scope ? undefined : lists })
   // No house from the address: the name the letter went to, on the letter's
   // own list. A hit there is the house — it replaces the caller-surname
   // candidates, and the card gets the address when it has none.
@@ -680,7 +925,7 @@ async function autoLinkInner(sb: SupabaseClient, leadId: string, opts: { alert?:
   // becomes a candidate for the card's picker.
   const hasNumber = parseFreeAddress(address).hasNumber
   let candidates = raw.record ? [raw.record] : raw.candidates
-  if (!letterDoor && !candidates.length && hasNumber && address) candidates = await guessAcrossLists(sb, address, lead.name)
+  if (!letterDoor && !candidates.length && hasNumber && address) candidates = await guessAcrossLists(sb, address, lead.name, lists)
   const result: MailMatchResult = { record: null, method: null, candidates }
 
   // Ryan clears it up from Telegram (2026-11-04): a mailer caller on a letter
@@ -725,15 +970,8 @@ export async function releaseHeldMailMatch(sb: SupabaseClient, held: HeldMailMat
  * search. For a door that isn't a letter line, try each list whose mailing
  * has started, newest first; anything found is a candidate, never a link.
  */
-async function guessAcrossLists(sb: SupabaseClient, address: string, name: string | null): Promise<MailRecordLite[]> {
-  const { data: lists } = await sb
-    .from("campaigns")
-    .select("id")
-    .not("first_drop_date", "is", null)
-    .is("parent_campaign_id", null)
-    .order("first_drop_date", { ascending: false })
-    .limit(5)
-  for (const l of (Array.isArray(lists) ? lists : []) as { id: string }[]) {
+async function guessAcrossLists(sb: SupabaseClient, address: string, name: string | null, lists: StartedList[]): Promise<MailRecordLite[]> {
+  for (const l of lists.slice(0, 5)) {
     const r = await suggestMailRecord(sb, { campaignId: l.id, propertyAddress: address, name })
     if (r.record) return [r.record]
     if (r.candidates.length) return r.candidates

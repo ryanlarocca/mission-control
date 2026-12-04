@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getLeadsClient } from "@/lib/leads"
-import { MAIL_RECORD_LITE_COLUMNS, linkMailRecordToCluster, type MailRecordLite } from "@/lib/mailMatch"
+import { MAIL_RECORD_LITE_COLUMNS, houseKey, linkMailRecordToCluster, normApn, pinCreditToRecord, type MailRecordLite } from "@/lib/mailMatch"
 import { clearMatchCredit, clusterOrFilter, creditMailPerson } from "@/lib/mailCredit"
 
 // Manual lead ↔ mailed-record link from the card. Body { mail_record_id: uuid | null }.
@@ -9,6 +9,9 @@ import { clearMatchCredit, clusterOrFilter, creditMailPerson } from "@/lib/mailC
 // or an unlink first clears the match credit the old record gave (never line
 // credit). An unlink is remembered (mail_match_method = 'rejected') so the
 // auto-link doesn't put the same match back on the next call.
+// Moving the person to the SAME house on another list (2026-12-03, second
+// list) is not a correction: the old list keeps its credit (rows keep
+// credit_record_id), only the person-wide link moves.
 export const dynamic = "force-dynamic"
 
 export async function PATCH(request: NextRequest, { params }: { params: { id: string } }) {
@@ -47,8 +50,18 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
       .limit(1)
     const prevRecordId = (prev?.[0]?.mail_record_id as string | undefined) ?? null
     if (prevRecordId && prevRecordId !== recordId) {
-      const { data: old } = await sb.from("mail_records").select("campaign_id").eq("id", prevRecordId).maybeSingle()
-      if (old?.campaign_id) await clearMatchCredit(sb, lead, old.campaign_id as string)
+      const cols = "id, campaign_id, parcel_number, site_address, site_city"
+      type HouseLite = { id: string; campaign_id: string | null; parcel_number: string | null; site_address: string | null; site_city: string | null }
+      const { data: old } = await sb.from("mail_records").select(cols).eq("id", prevRecordId).maybeSingle()
+      const { data: next } = recordId ? await sb.from("mail_records").select(cols).eq("id", recordId).maybeSingle() : { data: null }
+      const o = old as HouseLite | null
+      const nx = next as HouseLite | null
+      const sameHouseOtherList = !!o && !!nx && o.campaign_id !== nx.campaign_id && (
+        (!!normApn(o.parcel_number) && normApn(o.parcel_number) === normApn(nx.parcel_number)) ||
+        (!!o.site_address && houseKey(o) === houseKey(nx))
+      )
+      if (o?.campaign_id && sameHouseOtherList) await pinCreditToRecord(sb, lead, { id: o.id, campaign_id: o.campaign_id })
+      else if (o?.campaign_id) await clearMatchCredit(sb, lead, o.campaign_id)
     }
     const updated = await linkMailRecordToCluster(sb, lead, recordId, recordId ? "manual" : "rejected", null, record?.prior_pieces ?? null)
     if (recordId) await creditMailPerson(sb, lead.id)
