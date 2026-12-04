@@ -2713,7 +2713,7 @@ function LeadCard(p: LeadCardProps) {
               )}
             </div>
             {group.name && (
-              <div className={`text-xs text-zinc-500 truncate ${group.isBadNumber ? "line-through" : ""}`}>
+              <div className="text-xs text-zinc-500 truncate">
                 {phoneDisplay || group.email || ""}
               </div>
             )}
