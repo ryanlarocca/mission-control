@@ -369,17 +369,20 @@ function oneOwner(rows: NamedRow[], text: string): NamedRow[] {
 }
 
 /**
- * Mailed records named in an opt-out's own words, across every list. One per
- * property (the same house mailed on two lists counts once). Read-only.
+ * Mailed records named in an opt-out's own words, across every STARTED list
+ * (2026-12-03: a list loaded before its mailing is never read by intake). One
+ * per property (the same house mailed on two lists counts once). Read-only.
  */
 export async function findOptOutRecordsInText(sb: SupabaseClient, text: string | null | undefined): Promise<OptOutRecord[]> {
   const t = String(text ?? "")
   if (!t.trim()) return []
   const cols = `${RECORD_COLS}, campaign_id`
   const found: NamedRow[] = []
+  const listIds = (await startedLists(sb)).map(l => l.id)
+  if (!listIds.length) return []
 
   for (const box of poBoxesInText(t)) {
-    const { data } = await sb.from("mail_records").select(cols).ilike("mail_address", `%box%${box}%`).limit(100)
+    const { data } = await sb.from("mail_records").select(cols).in("campaign_id", listIds).ilike("mail_address", `%box%${box}%`).limit(100)
     const exact = new RegExp(`\\bBOX\\s*#?\\s*${box}\\b`)
     found.push(...oneOwner(((data ?? []) as unknown as NamedRow[]).filter(r => exact.test(normText(r.mail_address))), t))
   }
@@ -387,8 +390,8 @@ export async function findOptOutRecordsInText(sb: SupabaseClient, text: string |
   for (const street of streetsInText(t)) {
     const num = street.split(" ")[0]
     const [{ data: site }, { data: mail }] = await Promise.all([
-      sb.from("mail_records").select(cols).eq("site_street_norm", street).limit(100),
-      sb.from("mail_records").select(cols).ilike("mail_address", `${num} %`).limit(300),
+      sb.from("mail_records").select(cols).in("campaign_id", listIds).eq("site_street_norm", street).limit(100),
+      sb.from("mail_records").select(cols).in("campaign_id", listIds).ilike("mail_address", `${num} %`).limit(300),
     ])
     const rows = [
       ...((site ?? []) as unknown as NamedRow[]),
