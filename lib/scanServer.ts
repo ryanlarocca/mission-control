@@ -82,8 +82,12 @@ export interface ScanStore {
   events(recordId: string): Promise<ScanEventRow[]>
   /** The newest card linked to this letter, if any. */
   linkedLead(recordId: string): Promise<LinkedLead | null>
-  /** An opt-out on the page, or the building already on the do-not-contact list. */
-  optedOut(record: ScanRecord): Promise<boolean>
+  /**
+   * An opt-out on the page (of the same class: a test opt-out made before the
+   * mailing starts never hides the page from the real owner afterwards), or
+   * the building already on the do-not-contact list.
+   */
+  optedOut(record: ScanRecord, isTest: boolean): Promise<boolean>
   photoStatus(recordId: string): Promise<PhotoStatus | null>
   savePhotoStatus(recordId: string, status: PhotoStatus, stored: boolean): Promise<void>
 }
@@ -120,7 +124,7 @@ export async function scanPage(
   const campaign = await store.campaign(record.campaign_id)
   const parentId = campaign ? campaign.parent_campaign_id ?? campaign.id : record.campaign_id
   const test = isTestScan(record, campaign?.first_drop_date, now)
-  const [optedOut, hasPhoto] = await Promise.all([store.optedOut(record), photoAvailable(store, record, photo)])
+  const [optedOut, hasPhoto] = await Promise.all([store.optedOut(record, test), photoAvailable(store, record, photo)])
   return { status: 200, body: buildPagePayload({ record, parentCampaignId: parentId, test, optedOut, hasPhoto }) }
 }
 
@@ -445,8 +449,8 @@ export function supabaseScanStore(sb: SupabaseClient): ColdFeetStore {
         .limit(1)
       return ((data ?? [])[0] as LinkedLead | undefined) ?? null
     },
-    async optedOut(record) {
-      const { data: ev } = await sb.from("scan_events").select("id").eq("mail_record_id", record.id).eq("event", "optout").limit(1)
+    async optedOut(record, isTest) {
+      const { data: ev } = await sb.from("scan_events").select("id").eq("mail_record_id", record.id).eq("event", "optout").eq("is_test", isTest).limit(1)
       if (ev && ev.length) return true
       if (!record.parcel_number) return false
       const { data: dnc } = await sb.from("dnc_list").select("id").eq("parcel_number", record.parcel_number).limit(1)

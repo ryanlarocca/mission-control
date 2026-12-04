@@ -43,7 +43,7 @@ function memoryStore(opts: { firstDrop: string | null; seed?: boolean }) {
     release: async (id, key) => { claims.delete(`${id}|${key}`) },
     events: async id => events.filter(e => e.mail_record_id === id).map((e, i) => ({ ...e, id: i + 1 }) as ScanEventRow),
     linkedLead: async () => null,
-    optedOut: async () => events.some(e => e.event === "optout"),
+    optedOut: async (_record, isTest) => events.some(e => e.event === "optout" && e.is_test === isTest),
     photoStatus: async () => null,
     savePhotoStatus: async () => {},
   }
@@ -223,6 +223,17 @@ describe("events", () => {
       expect(dnc).toEqual([])
       expect(leads).toEqual([])
     }
+  })
+
+  it("a test opt-out before the drop never hides the page from the real owner afterwards", async () => {
+    const { store } = memoryStore({ firstDrop: "2027-01-21" })
+    const { fx } = fakeEffects()
+    const photo = { enabled: false, check: async () => "none" as const }
+    await send(store, fx, body([{ event: "scan" }, { event: "optout" }]), DAY1) // Jan 20: test
+    // While still testing, the tester sees their own opt-out…
+    expect(await scanPage(store, "abc1234", photo, DAY1)).toMatchObject({ body: { test: true, opted_out: true } })
+    // …and once the mailing has started the owner gets the full page.
+    expect(await scanPage(store, "abc1234", photo, DAY2)).toMatchObject({ body: { test: false, opted_out: false } })
   })
 
   it("test scans don't use up the real scan alert", async () => {
