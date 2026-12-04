@@ -1,0 +1,395 @@
+// Letter scan tracking — the database half (briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md, Task 2).
+//
+// The routes under app/api/scan/ are thin: they wire a ScanStore (Supabase
+// below) and the side-effect functions into the handlers here, so the rules
+// — test mode, once per record per kind per Pacific day, second device —
+// run the same in the unit tests (an in-memory store) as in production.
+//
+// Side effects reuse the existing paths:
+//   alerts         sendTelegramAlert (lib/leads), `about` = the card already
+//                  linked to this letter, like every other alert about a person
+//   do-not-contact a dnc_list row built by dncListFields (lib/dnc — the same
+//                  building + mailing address fields markContactDnc writes for
+//                  a phone / text opt-out); the DB trigger copies it to the
+//                  master `suppression` list the mail scrub reads
+//   lead           the website-form route itself (app/api/scan/event/route.ts)
+
+import type { SupabaseClient } from "@supabase/supabase-js"
+import { timingSafeEqual } from "node:crypto"
+import {
+  SCAN_RECORD_COLUMNS,
+  buildPagePayload,
+  campaignStarted,
+  isTestScan,
+  normalizeScanCode,
+  parseScanBatch,
+  pacificDay,
+  plannedScanEffects,
+  scanAlertText,
+  scanClaimKey,
+  summarizeScans,
+  type IncomingEvent,
+  type ScanAlertKind,
+  type ScanBatch,
+  type ScanEventRow,
+  type ScanPagePayload,
+  type ScanRecord,
+} from "./scan"
+
+export interface ScanCampaign { id: string; parent_campaign_id: string | null; first_drop_date: string | null; name?: string | null }
+export interface LinkedLead { id: string; caller_phone: string | null; name: string | null }
+export type PhotoStatus = "ok" | "none"
+
+export interface ScanEventInsert {
+  created_at: string
+  mail_record_id: string
+  campaign_id: string
+  scan_code: string
+  visitor_id: string
+  session_id: string | null
+  event: string
+  path: string | null
+  detail: Record<string, unknown>
+  referrer: string | null
+  user_agent: string | null
+  device: string
+  country: string | null
+  region: string | null
+  city: string | null
+  is_test: boolean
+}
+
+/** Everything the handlers read or write. */
+export interface ScanStore {
+  recordByCode(code: string): Promise<ScanRecord | null>
+  campaign(id: string): Promise<ScanCampaign | null>
+  /** Distinct visitor ids already stored for the record, test or real. */
+  visitorIds(recordId: string, isTest: boolean): Promise<string[]>
+  insertEvents(rows: ScanEventInsert[]): Promise<void>
+  /** True when this call took the key (first time); false when it was taken before. */
+  claim(recordId: string, key: string): Promise<boolean>
+  release(recordId: string, key: string): Promise<void>
+  events(recordId: string): Promise<ScanEventRow[]>
+  /** The newest card linked to this letter, if any. */
+  linkedLead(recordId: string): Promise<LinkedLead | null>
+  /** An opt-out on the page, or the building already on the do-not-contact list. */
+  optedOut(record: ScanRecord): Promise<boolean>
+  photoStatus(recordId: string): Promise<PhotoStatus | null>
+  savePhotoStatus(recordId: string, status: PhotoStatus, stored: boolean): Promise<void>
+}
+
+export interface ScanEffects {
+  alert(text: string, about: LinkedLead | null): Promise<boolean>
+  /** Put the building + mailing address on the do-not-contact list. Returns a line for the alert. */
+  addDoNotContact(record: ScanRecord): Promise<{ ok: boolean; line: string }>
+  /** Create the website-form lead for a form_submit. Returns a line for the alert and whether the lead's own alert went out. */
+  createLead(record: ScanRecord, event: IncomingEvent): Promise<{ ok: boolean; line: string; alerted: boolean }>
+}
+
+// ── Page ──────────────────────────────────────────────────────────────────
+
+export interface PhotoLookup {
+  /** GOOGLE_MAPS_API_KEY is set. */
+  enabled: boolean
+  /** Street View metadata said OK for this building (free call). */
+  check(record: ScanRecord): Promise<PhotoStatus>
+}
+
+/** GET /api/scan/page — 404 payload for an unknown code. */
+export async function scanPage(
+  store: ScanStore,
+  rawCode: unknown,
+  photo: PhotoLookup,
+  now: Date = new Date()
+): Promise<{ status: 200; body: ScanPagePayload } | { status: 404; body: { ok: false } }> {
+  const code = normalizeScanCode(rawCode)
+  const record = code ? await store.recordByCode(code) : null
+  if (!record) return { status: 404, body: { ok: false } }
+  const campaign = await store.campaign(record.campaign_id)
+  const parentId = campaign ? campaign.parent_campaign_id ?? campaign.id : record.campaign_id
+  const test = isTestScan(record, campaign?.first_drop_date, now)
+  const [optedOut, hasPhoto] = await Promise.all([store.optedOut(record), photoAvailable(store, record, photo)])
+  return { status: 200, body: buildPagePayload({ record, parentCampaignId: parentId, test, optedOut, hasPhoto }) }
+}
+
+/** has_photo: only with the key set and a cached (or fresh) OK from the metadata call. */
+export async function photoAvailable(store: ScanStore, record: ScanRecord, photo: PhotoLookup): Promise<boolean> {
+  if (!photo.enabled) return false
+  const cached = await store.photoStatus(record.id)
+  if (cached) return cached === "ok"
+  try {
+    const status = await photo.check(record)
+    await store.savePhotoStatus(record.id, status, false)
+    return status === "ok"
+  } catch (e) {
+    console.warn("[scan] street view check failed:", e instanceof Error ? e.message : String(e))
+    return false
+  }
+}
+
+// ── Events ────────────────────────────────────────────────────────────────
+
+export interface ScanEventResult {
+  stored: number
+  /** Side effects still running (the route hands this to waitUntil). */
+  effects: Promise<ScanEffectOutcome[]>
+}
+
+export interface ScanEffectOutcome { kind: ScanAlertKind; claimed: boolean; alerted: boolean; dnc?: boolean; lead?: boolean }
+
+/**
+ * POST /api/scan/event. Stores the batch (nothing for an unknown code, a bad
+ * body or a bot) and starts the side effects; always answered with 204.
+ */
+export async function recordScanEvents(
+  store: ScanStore,
+  body: unknown,
+  effects: ScanEffects,
+  now: Date = new Date()
+): Promise<ScanEventResult> {
+  const none: ScanEventResult = { stored: 0, effects: Promise.resolve([]) }
+  const batch = parseScanBatch(body, now)
+  if (!batch) return none
+  const record = await store.recordByCode(batch.code)
+  if (!record) return none
+  const campaign = await store.campaign(record.campaign_id)
+  const test = isTestScan(record, campaign?.first_drop_date, now)
+  // Read before storing this batch: who had this code before this visitor.
+  const prior = await store.visitorIds(record.id, test)
+  await store.insertEvents(batch.events.map(e => toRow(record, batch, e, test)))
+  return { stored: batch.events.length, effects: runEffects(store, effects, record, batch, prior, test, now) }
+}
+
+function toRow(record: ScanRecord, b: ScanBatch, e: IncomingEvent, test: boolean): ScanEventInsert {
+  return {
+    created_at: e.at.toISOString(),
+    mail_record_id: record.id,
+    campaign_id: record.campaign_id,
+    scan_code: b.code,
+    visitor_id: b.visitor_id,
+    session_id: b.session_id,
+    event: e.event,
+    path: e.path,
+    detail: e.detail,
+    referrer: b.referrer,
+    user_agent: b.user_agent,
+    device: b.device,
+    country: b.country,
+    region: b.region,
+    city: b.city,
+    is_test: test,
+  }
+}
+
+async function runEffects(
+  store: ScanStore,
+  fx: ScanEffects,
+  record: ScanRecord,
+  batch: ScanBatch,
+  prior: string[],
+  test: boolean,
+  now: Date
+): Promise<ScanEffectOutcome[]> {
+  const planned = plannedScanEffects(batch, prior)
+  if (!planned.length) return []
+  const out: ScanEffectOutcome[] = []
+  let context: { heat: string; lead: LinkedLead | null } | null = null
+  const place = [batch.city, batch.region].filter(Boolean).join(", ") || null
+  for (const p of planned) {
+    const key = scanClaimKey(p.kind, test, p.event?.at ?? now)
+    let claimed = false
+    try {
+      claimed = await store.claim(record.id, key)
+    } catch (e) {
+      console.error("[scan] claim failed:", e instanceof Error ? e.message : String(e))
+    }
+    if (!claimed) { out.push({ kind: p.kind, claimed: false, alerted: false }); continue }
+    try {
+      if (!context) {
+        const [events, lead] = await Promise.all([store.events(record.id), store.linkedLead(record.id)])
+        const heat = summarizeScans(events.filter(e => e.is_test === test), { contacted: lead ? true : undefined }).heat
+        context = { heat, lead }
+      }
+      const result: ScanEffectOutcome = { kind: p.kind, claimed: true, alerted: false }
+      const extra: string[] = []
+      if (p.kind === "optout") {
+        if (test) extra.push("🧪 Test letter — nothing added to the do-not-contact list.")
+        else {
+          const dnc = await fx.addDoNotContact(record)
+          result.dnc = dnc.ok
+          extra.push(dnc.line)
+          if (context.lead) extra.push("⚠️ Their card isn't marked do-not-contact — check it.")
+        }
+      }
+      if (p.kind === "form_submit" && p.event) {
+        if (test) extra.push("🧪 Test letter — no lead made.")
+        else {
+          const lead = await fx.createLead(record, p.event)
+          result.lead = lead.ok
+          // The website-form intake sends the usual new-lead alert, which
+          // names the mailing: one alert, not two.
+          if (lead.ok && lead.alerted) { out.push(result); continue }
+          extra.push(lead.line)
+        }
+      }
+      const deviceCount = p.kind === "new_device" ? new Set([...prior, batch.visitor_id]).size : undefined
+      const text = scanAlertText({
+        kind: p.kind, test, record, event: p.event, device: batch.device, place, deviceCount,
+        heat: context.heat, extra, cardName: context.lead?.name ?? null,
+      })
+      result.alerted = await fx.alert(text, context.lead)
+      // Telegram down: give the next event a chance to say it.
+      if (!result.alerted && p.kind !== "optout" && p.kind !== "form_submit") await store.release(record.id, key)
+      out.push(result)
+    } catch (e) {
+      console.error(`[scan] ${p.kind} side effect failed:`, e instanceof Error ? e.message : String(e))
+      out.push({ kind: p.kind, claimed: true, alerted: false })
+    }
+  }
+  return out
+}
+
+// ── Summaries (card + scans page) ─────────────────────────────────────────
+
+export function scanStarted(campaign: ScanCampaign | null, now: Date = new Date()): boolean {
+  return campaignStarted(campaign?.first_drop_date, now)
+}
+
+export { pacificDay }
+
+// ── Supabase ──────────────────────────────────────────────────────────────
+
+const PAGE = 1000
+
+export function supabaseScanStore(sb: SupabaseClient): ScanStore {
+  return {
+    async recordByCode(code) {
+      // Codes are [a-z0-9] only (normalizeScanCode), so ilike is an exact,
+      // case-insensitive match here — no wildcard can reach it.
+      const { data, error } = await sb.from("mail_records").select(SCAN_RECORD_COLUMNS).ilike("scan_code", code).limit(1)
+      if (error) throw new Error(`scan record lookup failed: ${error.message}`)
+      return ((data ?? [])[0] as unknown as ScanRecord | undefined) ?? null
+    },
+    async campaign(id) {
+      const { data } = await sb.from("campaigns").select("id, parent_campaign_id, first_drop_date, name").eq("id", id).maybeSingle()
+      return (data as ScanCampaign | null) ?? null
+    },
+    async visitorIds(recordId, isTest) {
+      const { data, error } = await sb.from("scan_events").select("visitor_id").eq("mail_record_id", recordId).eq("is_test", isTest).limit(5000)
+      if (error) throw new Error(`scan visitors lookup failed: ${error.message}`)
+      return Array.from(new Set((data ?? []).map(r => r.visitor_id as string)))
+    },
+    async insertEvents(rows) {
+      const { error } = await sb.from("scan_events").insert(rows)
+      if (error) throw new Error(`scan_events insert failed: ${error.message}`)
+    },
+    async claim(recordId, key) {
+      const { data, error } = await sb
+        .from("scan_alert_claims")
+        .upsert({ mail_record_id: recordId, claim_key: key }, { onConflict: "mail_record_id,claim_key", ignoreDuplicates: true })
+        .select("claim_key")
+      if (error) throw new Error(`scan claim failed: ${error.message}`)
+      return (data ?? []).length > 0
+    },
+    async release(recordId, key) {
+      await sb.from("scan_alert_claims").delete().eq("mail_record_id", recordId).eq("claim_key", key)
+    },
+    async events(recordId) {
+      return scanEventsFor(sb, { recordIds: [recordId] })
+    },
+    async linkedLead(recordId) {
+      const { data } = await sb
+        .from("leads")
+        .select("id, caller_phone, name")
+        .eq("mail_record_id", recordId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+      return ((data ?? [])[0] as LinkedLead | undefined) ?? null
+    },
+    async optedOut(record) {
+      const { data: ev } = await sb.from("scan_events").select("id").eq("mail_record_id", record.id).eq("event", "optout").limit(1)
+      if (ev && ev.length) return true
+      if (!record.parcel_number) return false
+      const { data: dnc } = await sb.from("dnc_list").select("id").eq("parcel_number", record.parcel_number).limit(1)
+      return !!(dnc && dnc.length)
+    },
+    async photoStatus(recordId) {
+      const { data } = await sb.from("scan_photo_checks").select("status").eq("mail_record_id", recordId).maybeSingle()
+      return ((data?.status as PhotoStatus | undefined) ?? null)
+    },
+    async savePhotoStatus(recordId, status, stored) {
+      const { error } = await sb
+        .from("scan_photo_checks")
+        .upsert({ mail_record_id: recordId, status, stored, checked_at: new Date().toISOString() }, { onConflict: "mail_record_id" })
+      if (error) console.warn("[scan] photo status save failed:", error.message)
+    },
+  }
+}
+
+export const SCAN_EVENT_COLUMNS = "id, created_at, mail_record_id, event, path, detail, visitor_id, session_id, device, country, region, city, is_test"
+
+/** Every event for some records or campaigns, oldest first, paged past PostgREST's 1000-row cap. */
+export async function scanEventsFor(
+  sb: SupabaseClient,
+  where: { recordIds?: string[]; campaignIds?: string[] },
+  max = 50_000
+): Promise<(ScanEventRow & { mail_record_id: string })[]> {
+  const out: (ScanEventRow & { mail_record_id: string })[] = []
+  for (let from = 0; from < max; from += PAGE) {
+    let q = sb.from("scan_events").select(SCAN_EVENT_COLUMNS)
+    if (where.recordIds) q = q.in("mail_record_id", where.recordIds)
+    if (where.campaignIds) q = q.in("campaign_id", where.campaignIds)
+    const { data, error } = await q.order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, from + PAGE - 1)
+    if (error) throw new Error(`scan_events read failed: ${error.message}`)
+    out.push(...((data ?? []) as unknown as (ScanEventRow & { mail_record_id: string })[]))
+    if (!data || data.length < PAGE) break
+  }
+  return out
+}
+
+// ── Auth + Street View ────────────────────────────────────────────────────
+
+/**
+ * The website's function sends WEBSITE_FORM_SECRET in x-website-secret —
+ * checked exactly as app/api/leads/website-form does (trimmed, constant-time,
+ * fail closed when either side is missing). Route files can't export helpers,
+ * so the check is repeated here for the scan routes.
+ */
+export function websiteSecretOk(headers: Headers, expectedRaw: string | undefined = process.env.WEBSITE_FORM_SECRET): boolean {
+  const expected = expectedRaw?.trim()
+  const got = headers.get("x-website-secret")?.trim()
+  if (!expected || !got) return false
+  const a = Buffer.from(expected)
+  const b = Buffer.from(got)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/** Where to point Street View: the building's coordinates, else its address. */
+export function streetViewLocation(r: Pick<ScanRecord, "latitude" | "longitude" | "site_address" | "site_city" | "site_zip">): string | null {
+  if (typeof r.latitude === "number" && typeof r.longitude === "number") return `${r.latitude},${r.longitude}`
+  if (!r.site_address) return null
+  return [r.site_address, r.site_city, ["CA", r.site_zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")
+}
+
+const SV_BASE = "https://maps.googleapis.com/maps/api/streetview"
+
+export function streetViewUrls(location: string, key: string): { metadata: string; image: string } {
+  const q = new URLSearchParams({ location, source: "outdoor", key })
+  const img = new URLSearchParams({ size: "640x360", location, source: "outdoor", return_error_code: "true", key })
+  return { metadata: `${SV_BASE}/metadata?${q}`, image: `${SV_BASE}?${img}` }
+}
+
+/** has_photo lookups: off without GOOGLE_MAPS_API_KEY; the metadata call is free. */
+export function streetViewLookup(key: string | undefined = process.env.GOOGLE_MAPS_API_KEY?.trim(), fetcher: typeof fetch = fetch): PhotoLookup {
+  return {
+    enabled: !!key,
+    async check(record) {
+      const location = streetViewLocation(record)
+      if (!key || !location) return "none"
+      const res = await fetcher(streetViewUrls(location, key).metadata, { cache: "no-store" })
+      if (!res.ok) throw new Error(`street view metadata HTTP ${res.status}`)
+      const j = (await res.json().catch(() => null)) as { status?: string } | null
+      return j?.status === "OK" ? "ok" : "none"
+    },
+  }
+}

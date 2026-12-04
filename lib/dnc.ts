@@ -497,7 +497,7 @@ export async function matchOptOutAddress(
   return (rec as OptOutRecord | null) ?? null
 }
 
-function dncListFields(rec: OptOutRecord | null, fallbackAddress: string | null, fallbackName: string | null) {
+export function dncListFields(rec: OptOutRecord | null, fallbackAddress: string | null, fallbackName: string | null) {
   if (!rec) return { site_address: fallbackAddress, owner_name: fallbackName }
   return {
     parcel_number: rec.parcel_number,

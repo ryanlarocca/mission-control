@@ -62,6 +62,8 @@ const PUBLIC_PATHS = [
   // lrghomes.com contact form → Mission Control (auth = x-website-secret
   // header checked against WEBSITE_FORM_SECRET inside the route).
   "/api/leads/website-form",
+  // Letter QR page (lrghomes.com/q/<code>) — same x-website-secret check inside each route. Not /api/scan/summary or /list (logged-in only).
+  "/api/scan/page", "/api/scan/event", "/api/scan/photo",
   // GPT-Live phone test line: OpenAI's incoming-call webhook (auth = Standard
   // Webhooks signature verified inside the route).
   "/api/voice-test",
