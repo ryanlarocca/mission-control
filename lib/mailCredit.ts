@@ -26,6 +26,11 @@
 //     statistic, the tag moves on).
 //   - One letter version per person per mailing: once any row is in the
 //     family, later credits follow that row's child campaign.
+//   - Per-row credit (2026-12-03, second list): every credited row carries
+//     credit_record_id = the record the credit came from, written with the
+//     credit and never rewritten (except Ryan's manual correction on the same
+//     list). mail_record_id stays person-wide ("which house"); when it moves
+//     to a newer list the segment SQL still finds the old list's responders.
 //
 // Dependency-free on purpose (no lib/leads, no googleapis): lib/mailMatch
 // imports this and the Leads tab imports lib/mailMatch.
@@ -39,7 +44,8 @@ export const WEBSITE_LINE = "+16506703914"
 export type CampaignVia = "line" | "inherited" | "match" | "manual"
 
 /** Link methods that credit on their own. Everything else waits for Ryan's pick. */
-export const STRONG_LINK_METHODS: ReadonlySet<string> = new Set(["auto_address", "auto_parcel", "auto_soundalike", "auto_letter_name", "manual"])
+// auto_code (2026-12-03): the owner scanned the QR printed on their own letter.
+export const STRONG_LINK_METHODS: ReadonlySet<string> = new Set(["auto_address", "auto_parcel", "auto_soundalike", "auto_letter_name", "auto_code", "manual"])
 
 export interface CreditRow {
   id: string
@@ -50,6 +56,8 @@ export interface CreditRow {
   campaign_via: string | null
   status: string | null
   is_dnc: boolean | null
+  /** The record this row's credit came from (2026-12-03); undefined = column not read. */
+  credit_record_id?: string | null
 }
 
 export interface CreditRecord {
@@ -82,6 +90,13 @@ export interface CreditPlan {
   firstRow: CreditRow | null
   /** Row to reset to New (an old Dead / Nurture lead answering the new letter). */
   resetRowId: string | null
+  /**
+   * Rows already in the record's mailing family (credited by its line, an
+   * earlier match, inherited) that don't yet say which record their credit
+   * came from: they get credit_record_id = the record. Never changes a
+   * campaign_id, so no number moves; it only pins the row to this list.
+   */
+  recordFills: string[]
 }
 
 export function isInboundRow(r: Pick<CreditRow, "twilio_number" | "lead_type">): boolean {
@@ -122,8 +137,9 @@ export function planMailCredit(input: {
   method: string | null
   campaigns: Map<string, CreditCampaign>
 }): CreditPlan {
-  const none = (skip: CreditSkip): CreditPlan => ({ targetId: null, skip, updates: [], newlyCredited: false, firstRow: null, resetRowId: null })
   const { rows, record, method, campaigns } = input
+  const recordFills = planRecordFills(rows, record, method, campaigns)
+  const none = (skip: CreditSkip): CreditPlan => ({ targetId: null, skip, updates: [], newlyCredited: false, firstRow: null, resetRowId: null, recordFills })
   if (!record) return none("no_record")
   if (!isMailedRecord(record)) return none("not_mailed")
   if (!method || !STRONG_LINK_METHODS.has(method)) return none("weak_match")
@@ -173,7 +189,32 @@ export function planMailCredit(input: {
     newlyCredited,
     firstRow: stamp[0],
     resetRowId,
+    recordFills,
   }
+}
+
+/**
+ * Rows of the record's family that should carry credit_record_id = record:
+ * those with none yet (a strong link only — a weak guess never pins a row),
+ * and, on Ryan's manual pick, rows pinned to a different record of the SAME
+ * list (he corrected a wrong house). A row pinned to another list is never
+ * touched: that is the old mailing keeping its responder.
+ */
+export function planRecordFills(
+  rows: CreditRow[],
+  record: CreditRecord | null,
+  method: string | null,
+  campaigns: Map<string, CreditCampaign>
+): string[] {
+  if (!record || !method || !STRONG_LINK_METHODS.has(method)) return []
+  const out: string[] = []
+  for (const r of rows) {
+    if (r.credit_record_id === undefined) continue // column not read (pre-migration)
+    if (familyOf(r.campaign_id, campaigns) !== record.campaign_id) continue
+    if (r.credit_record_id === record.id) continue
+    if (r.credit_record_id == null || method === "manual") out.push(r.id)
+  }
+  return out
 }
 
 export interface ClusterKeys {
@@ -193,6 +234,8 @@ export function clusterOrFilter(lead: ClusterKeys): string {
 }
 
 const ROW_COLS = "id, created_at, twilio_number, lead_type, campaign_id, campaign_via, status, is_dnc, mail_record_id, mail_match_method, name"
+// Read separately so a deploy that lands before the 2026-12-03 migration keeps crediting.
+const ROW_COLS_V2 = `${ROW_COLS}, credit_record_id`
 
 export interface CreditOutcome extends CreditPlan {
   campaignName: string | null
@@ -212,7 +255,16 @@ export async function creditMailPerson(
 ): Promise<CreditOutcome | null> {
   const { data: lead } = await sb.from("leads").select("id, caller_phone, email, gmail_thread_id").eq("id", leadId).maybeSingle()
   if (!lead) return null
-  const { data: rowsRaw, error } = await sb.from("leads").select(ROW_COLS).or(clusterOrFilter(lead as ClusterKeys)).limit(1000)
+  let hasCreditRecord = true
+  const readCluster = async (cols: string) => {
+    const { data, error } = await sb.from("leads").select(cols).or(clusterOrFilter(lead as ClusterKeys)).limit(1000)
+    return { rowsRaw: data as unknown[] | null, error }
+  }
+  let { rowsRaw, error } = await readCluster(ROW_COLS_V2)
+  if (error && /credit_record_id/.test(error.message)) {
+    hasCreditRecord = false
+    ;({ rowsRaw, error } = await readCluster(ROW_COLS))
+  }
   if (error) throw new Error(`credit: cluster read failed: ${error.message}`)
   const rows = (rowsRaw ?? []) as (CreditRow & { mail_record_id: string | null; mail_match_method: string | null; name: string | null })[]
   const linked = [...rows].sort((a, b) => b.created_at.localeCompare(a.created_at)).find(r => r.mail_record_id)
@@ -241,7 +293,12 @@ export async function creditMailPerson(
   const plan = planMailCredit({ rows, record, method: linked.mail_match_method, campaigns })
   const target = plan.targetId ? campaigns.get(plan.targetId) ?? null : null
   const outcome: CreditOutcome = { ...plan, campaignName: target?.name ?? null, piece: target?.piece ?? record?.piece ?? null }
-  if (opts.dryRun || !plan.updates.length) return outcome
+  if (opts.dryRun) return outcome
+  if (hasCreditRecord && record && plan.recordFills.length) {
+    const { error: fErr } = await sb.from("leads").update({ credit_record_id: record.id }).in("id", plan.recordFills)
+    if (fErr) console.warn("[mail-credit] credit_record_id fill failed:", fErr.message)
+  }
+  if (!plan.updates.length) return outcome
 
   const byTarget = new Map<string, { via: CampaignVia; ids: string[] }>()
   for (const u of plan.updates) {
@@ -251,7 +308,9 @@ export async function creditMailPerson(
   }
   for (const [k, g] of Array.from(byTarget.entries())) {
     const campaignId = k.split("|")[0]
-    const { error: uErr } = await sb.from("leads").update({ campaign_id: campaignId, campaign_via: g.via }).in("id", g.ids)
+    const patch: Record<string, unknown> = { campaign_id: campaignId, campaign_via: g.via }
+    if (hasCreditRecord && record) patch.credit_record_id = record.id
+    const { error: uErr } = await sb.from("leads").update(patch).in("id", g.ids)
     if (uErr) throw new Error(`credit: write failed: ${uErr.message}`)
   }
   if (plan.resetRowId) {
@@ -274,13 +333,16 @@ export async function clearMatchCredit(sb: SupabaseClient, lead: ClusterKeys, fa
   const { data: fam } = await sb.from("campaigns").select("id").or(`id.eq.${familyId},parent_campaign_id.eq.${familyId}`)
   const ids = (fam ?? []).map(c => c.id as string)
   if (!ids.length) return 0
-  const { data, error } = await sb
+  // The credit goes, and so does the record it came from (re-written with the next credit).
+  const clear = (patch: Record<string, unknown>) => sb
     .from("leads")
-    .update({ campaign_id: null, campaign_via: null })
+    .update(patch)
     .or(clusterOrFilter(lead))
     .in("campaign_id", ids)
     .in("campaign_via", ["match", "manual"])
     .select("id")
+  let { data, error } = await clear({ campaign_id: null, campaign_via: null, credit_record_id: null })
+  if (error && /credit_record_id/.test(error.message)) ({ data, error } = await clear({ campaign_id: null, campaign_via: null }))
   if (error) throw new Error(`credit clear failed: ${error.message}`)
   return (data ?? []).length
 }
