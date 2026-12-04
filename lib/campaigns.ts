@@ -1,4 +1,6 @@
+import type { SupabaseClient } from "@supabase/supabase-js"
 import { getLeadsClient } from "./leads"
+import { pacificDate } from "./pacificDate"
 
 // Map a lead's source / source_type / created_at to a campaign_id, so the
 // Campaign Performance tab can compute response/offer/closed counts per
@@ -49,6 +51,16 @@ export async function resolveCampaignId(input: SourceInput): Promise<string | nu
     ? new Date(input.created_at).toISOString()
     : new Date().toISOString()
 
+  // 0b. Reused response lines (2026-12-03): a campaign may declare the
+  //     line's label in campaigns.line_label (MF January 2027 — A / — B on
+  //     MFM-A / MFM-B). The lead goes to the declaring campaign with the
+  //     latest first drop on or before its date. Before that first drop
+  //     nothing here matches and the legacy fallback below decides, as today.
+  if (source) {
+    const byLine = await lineLabelCampaign(getLeadsClient(), source, new Date(createdAt))
+    if (byLine) return byLine.id
+  }
+
   let variant: string | null = null
   let channel: "direct_mail" | "google_ads" | null = null
 
@@ -83,4 +95,67 @@ export async function resolveCampaignId(input: SourceInput): Promise<string | nu
   // Prefer child (more specific) campaign over a parent rollup.
   const child = data.find(r => r.parent_campaign_id) ?? data[0]
   return (child as { id: string }).id
+}
+
+// ── Reused response lines (campaigns.line_label, 2026-12-03) ────────────────
+
+export interface LineLabelRow {
+  id: string
+  parent_campaign_id: string | null
+  first_drop_date: string | null
+}
+
+/**
+ * Pure: among the campaigns declaring a line label, the one whose mailing
+ * started latest on or before `day` (YYYY-MM-DD, Pacific). A child's start is
+ * its own first_drop_date, else its parent's (stamp-arrived sets the
+ * parent's). Null when none has started by that day.
+ */
+export function pickLineLabelCampaign(
+  rows: LineLabelRow[],
+  parentStart: Map<string, string | null>,
+  day: string
+): (LineLabelRow & { start: string }) | null {
+  let best: (LineLabelRow & { start: string }) | null = null
+  for (const r of rows) {
+    const start = r.first_drop_date ?? (r.parent_campaign_id ? parentStart.get(r.parent_campaign_id) ?? null : null)
+    if (!start || start > day) continue
+    if (!best || start > best.start) best = { ...r, start }
+  }
+  return best
+}
+
+export interface LineLabelCampaign {
+  id: string
+  /** The campaign and its family (parent + every child): "already answered this mailing". */
+  familyIds: string[]
+}
+
+/**
+ * The started campaign a reused line's label belongs to at `at`, or null
+ * (no campaign declares it, none has started, or the query failed — e.g.
+ * before the 2026-12-03 migration). Never throws.
+ */
+export async function lineLabelCampaign(sb: SupabaseClient, label: string | null | undefined, at: Date = new Date()): Promise<LineLabelCampaign | null> {
+  if (!label) return null
+  try {
+    const { data, error } = await sb.from("campaigns").select("id, parent_campaign_id, first_drop_date").eq("line_label", label).limit(20)
+    if (error || !Array.isArray(data) || !data.length) return null
+    const rows = data as LineLabelRow[]
+    const parentIds = Array.from(new Set(rows.map(r => r.parent_campaign_id).filter((v): v is string => !!v)))
+    const parentStart = new Map<string, string | null>()
+    if (parentIds.length) {
+      const { data: ps, error: pErr } = await sb.from("campaigns").select("id, first_drop_date").in("id", parentIds)
+      if (pErr) return null
+      for (const p of (ps ?? []) as { id: string; first_drop_date: string | null }[]) parentStart.set(p.id, p.first_drop_date)
+    }
+    const pick = pickLineLabelCampaign(rows, parentStart, pacificDate(at))
+    if (!pick) return null
+    const root = pick.parent_campaign_id ?? pick.id
+    const { data: fam } = await sb.from("campaigns").select("id").or(`id.eq.${root},parent_campaign_id.eq.${root}`)
+    const familyIds = Array.from(new Set([root, pick.id, ...(Array.isArray(fam) ? fam.map(f => (f as { id: string }).id) : [])]))
+    return { id: pick.id, familyIds }
+  } catch {
+    return null
+  }
 }
