@@ -11,10 +11,9 @@ import type { ScanEffects } from "@/lib/scanServer"
 
 const OPTION_WORDS: Record<string, string> = { number: "asked for a number", curious: "just curious" }
 
-// Task 1 (cloud/mf-jan27-second-list) adds "auto_code" to MailMatchMethod and
-// STRONG_LINK_METHODS in lib/mailMatch.ts / lib/mailCredit.ts. Until both
-// branches are merged the union doesn't list it, hence the cast.
-const AUTO_CODE = "auto_code" as string as MailMatchMethod
+// The owner scanned the QR code printed on their own letter: a strong link
+// (lib/mailMatch MailMatchMethod, lib/mailCredit STRONG_LINK_METHODS).
+const AUTO_CODE: MailMatchMethod = "auto_code"
 
 export function liveEffects(origin: string): ScanEffects {
   return {
