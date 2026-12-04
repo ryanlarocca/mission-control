@@ -275,3 +275,34 @@ the two Mission Control endpoints above.
 
 **Card block**: its own block, never written into `leads.notes`, a transcript or any
 other free-text field. Collapsed to the heat line + last seen; tap for the timeline.
+
+---
+
+## As shipped (2026-12-03, late)
+
+- **Mission Control.** Migrations `2026-12-03_second_list.sql`, `2026-12-03_scan_events.sql` and
+  `2026-12-03_scan_sweep_cron.sql` are applied. Every Campaign Performance function returned the same
+  output before and after, and no existing lead link changed. The January list is loaded on the parent
+  campaign (15,520 rows: 15,516 letters and 4 seeds; 7,756 letter codes) and is **not started**. Do not run
+  `stamp-arrived --drop` until the letters are really in the mail: that is what starts the list.
+- **One change from the contract above: the page does not stay at `/q/<code>`.** Google's tag reads the
+  page address by itself on some requests (`top=`, `dl=`, `form_destination`), whatever `page_location`
+  says. So a script at the top of `letter.html` moves the address to `/letter` first (the code is kept for
+  the tab in sessionStorage, with the browser's last scanned code as a fallback) and the Google tag is only
+  loaded once the address is clean. Google is told `/letter`. Events to Mission Control keep
+  `path: /q/<code>`.
+- **Fixed in review.** A test opt-out no longer hides the page from the real owner after the drop
+  (`optedOut(record, isTest)`).
+- **Proven on the live sites.** The page payload has no owner name or mailing address. Test events are
+  stored with `is_test`. Each alert kind fires once per record per day. The cold-feet sweep runs from
+  pg_cron every minute. The website proxy passes device and city. `scripts/letter-check.cjs` (website
+  repo) passes 106 checks. With the real Google tag, no request to another host carries a code, an address
+  or a phone number.
+- **Not proven live** (both need a started list; covered by unit tests and one insert that was rolled
+  back): the do-not-contact write from a real opt-out, and the lead from a real form. Run both once in
+  daylight before the drop: the form path texts the phone number it is given.
+- **Still open.** Street View key (photos are off), the real video, the extra phone lines, the
+  nearby-building list, a privacy page, and the Google Analytics side (register the `letter_*` fields and
+  make the "scanned a letter" audience).
+- Test scan rows from before the drop are flagged `is_test` and never counted. Clear them with
+  `delete from scan_alert_claims; delete from scan_events where is_test;` if a clean page is wanted.
