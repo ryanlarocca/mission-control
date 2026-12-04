@@ -41,6 +41,7 @@ import {
   type ScanDevice,
   type ScanEventRow,
   type ScanPagePayload,
+  type ScanPageSettings,
   type ScanRecord,
   type ScanSummary,
 } from "./scan"
@@ -93,6 +94,8 @@ export interface ScanEffects {
   addDoNotContact(record: ScanRecord): Promise<{ ok: boolean; line: string }>
   /** Create the website-form lead for a form_submit. Returns a line for the alert and whether the lead's own alert went out. */
   createLead(record: ScanRecord, event: IncomingEvent): Promise<{ ok: boolean; line: string; alerted: boolean }>
+  /** Page settings per parent campaign; defaults to config/scan-page.json (tests pass their own). */
+  settings?: (parentCampaignId: string) => ScanPageSettings
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
@@ -230,7 +233,7 @@ async function applyEffects(
   deviceCount?: number
 ): Promise<ScanEffectOutcome[]> {
   if (!planned.length) return []
-  const settings = scanPageSettings(parentOf(campaign, record))
+  const settings = (fx.settings ?? scanPageSettings)(parentOf(campaign, record))
   const out: ScanEffectOutcome[] = []
   let context: { events: ScanEventRow[]; heat: string; lead: LinkedLead | null } | null = null
   const place = [source.city, source.region].filter(Boolean).join(", ") || null
@@ -332,7 +335,7 @@ export async function sweepColdFeet(store: ColdFeetStore, fx: ScanEffects, now: 
     if (!campaigns.has(record.campaign_id)) campaigns.set(record.campaign_id, await store.campaign(record.campaign_id))
     const campaign = campaigns.get(record.campaign_id) ?? null
     const tapAt = new Date(tap.created_at)
-    const line = tappedLine(tap.detail, scanPageSettings(parentOf(campaign, record)), letterVersion(record))
+    const line = tappedLine(tap.detail, (fx.settings ?? scanPageSettings)(parentOf(campaign, record)), letterVersion(record))
     if (line && (await store.inboundCall(line, tapAt, new Date(tapAt.getTime() + COLD_FEET_WAIT_MS)))) {
       out.push({ tap_id: tap.id, written: false, reason: "called" })
       continue

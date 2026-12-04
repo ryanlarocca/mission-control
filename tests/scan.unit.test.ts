@@ -9,8 +9,14 @@ import {
   normalizeScanCode,
   parseScanBatch,
   plannedScanEffects,
+  SCAN_ALERT_KINDS,
+  scanAlertEnabled,
   scanClaimKey,
+  scanPageSettings,
   scanTimeline,
+  scanVisit,
+  soundFrom,
+  tappedLine,
   summarizeScans,
   type ScanEventRow,
   type ScanRecord,
@@ -139,20 +145,42 @@ describe("page payload", () => {
 describe("side-effect rules", () => {
   const at = new Date("2027-01-20T20:00:00Z")
   const ev = (event: string) => ({ event, path: null, detail: {}, at })
-  it("first scan once ever; the rest once per Pacific day; test and real apart", () => {
-    expect(scanClaimKey("first_scan", false, at)).toBe("first_scan")
-    expect(scanClaimKey("first_scan", true, at)).toBe("test:first_scan")
+  it("every kind once per Pacific day; test and real apart", () => {
+    expect(scanClaimKey("scan", false, at)).toBe("scan:2027-01-20")
+    expect(scanClaimKey("scan", true, at)).toBe("test:scan:2027-01-20")
     expect(scanClaimKey("video_complete", false, at)).toBe("video_complete:2027-01-20")
     expect(scanClaimKey("video_complete", false, new Date("2027-01-21T07:00:00Z"))).toBe("video_complete:2027-01-20")
   })
-  it("plans each kind once per batch", () => {
-    const p = plannedScanEffects({ visitor_id: "v1", events: [ev("scan"), ev("scan"), ev("video_complete"), ev("page_view"), ev("optout")] }, [])
-    expect(p.map(x => x.kind)).toEqual(["first_scan", "video_complete", "optout"])
+  it("plans each kind once per batch, including Call / Text taps; never a posted cold_feet", () => {
+    const p = plannedScanEffects({ visitor_id: "v1", events: [ev("scan"), ev("scan"), ev("video_complete"), ev("page_view"), ev("tap_call"), ev("tap_text"), ev("cold_feet"), ev("optout")] }, [])
+    expect(p.map(x => x.kind)).toEqual(["scan", "video_complete", "tap_call", "tap_text", "optout"])
   })
   it("spots a second device", () => {
-    expect(plannedScanEffects({ visitor_id: "v2", events: [ev("page_view")] }, ["v1"]).map(x => x.kind)).toEqual(["new_device"])
+    expect(plannedScanEffects({ visitor_id: "v2", events: [ev("page_view")] }, ["v1"]).map(x => x.kind)).toEqual(["second_device"])
     expect(plannedScanEffects({ visitor_id: "v1", events: [ev("page_view")] }, ["v1"])).toEqual([])
     expect(plannedScanEffects({ visitor_id: "v1", events: [ev("page_view")] }, [])).toEqual([])
+  })
+  it("counts visits by scan day", () => {
+    const rows = [{ event: "scan", created_at: "2027-01-11T18:00:00Z" }, { event: "scan", created_at: "2027-01-11T19:00:00Z" }, { event: "scan", created_at: "2027-01-15T18:00:00Z" }]
+    expect(scanVisit(rows, new Date("2027-01-20T18:00:00Z"))).toEqual({ visit: 3, daysAfterFirst: 9 })
+    expect(scanVisit([], at)).toEqual({ visit: 1, daysAfterFirst: 0 })
+  })
+  it("alert switch: all off, or one kind dropped", () => {
+    const on = scanPageSettings("e49dfeef-c98a-41fa-a855-6715c22c0973")
+    expect(SCAN_ALERT_KINDS.every(k => scanAlertEnabled(on, k))).toBe(true)
+    expect(scanAlertEnabled({ alerts: false, alert_events: null }, "scan")).toBe(false)
+    expect(scanAlertEnabled({ alerts: true, alert_events: ["scan"] }, "tap_call")).toBe(false)
+    expect(scanAlertEnabled({ alerts: true, alert_events: ["scan"] }, "scan")).toBe(true)
+    const cfg = { default: { alerts: true }, campaigns: { x: { alerts: false }, y: { alert_events: ["optout"] } } }
+    expect(scanPageSettings("x", cfg).alerts).toBe(false)
+    expect(scanPageSettings("y", cfg)).toMatchObject({ alerts: true, alert_events: ["optout"] })
+    expect(scanPageSettings("z", cfg)).toMatchObject({ alerts: true, alert_events: null })
+  })
+  it("the tapped line: the tap's own number, else the campaign line for the version", () => {
+    const st = { lines: { A: "+16504364279", B: "+16506803671" } }
+    expect(tappedLine({ number: "(650) 436-4279" }, st, "B")).toBe("+16504364279")
+    expect(tappedLine({}, st, "B")).toBe("+16506803671")
+    expect(tappedLine(null, st, "A")).toBe("+16504364279")
   })
 })
 
@@ -215,5 +243,49 @@ describe("summarizeScans", () => {
     expect(t.find(x => x.text.startsWith("Looked at"))?.text).toBe("Looked at the about page on the website")
     expect(describeScanEvent({ event: "form_submit", path: null, detail: { phone: "555-0100", note: "Call me" } })).toBe('Sent the form with the number 555-0100: "Call me"')
     expect(describeScanEvent({ event: "something_new", path: null, detail: {} })).toBe("Did something on the page (something_new)")
+  })
+})
+
+describe("summarizeScans — sound, page parts, cold feet", () => {
+  it("sound in plain words", () => {
+    expect(soundFrom([])).toBeNull()
+    expect(soundFrom([true, true])).toBe("on")
+    expect(soundFrom([false])).toBe("muted")
+    expect(soundFrom([false, true])).toBe("turned_on")
+    expect(soundFrom([true, false])).toBe("turned_off")
+    const s = summarizeScans([
+      row("2027-01-11T18:00:00Z", "scan"),
+      row("2027-01-11T18:00:05Z", "video_sound", { detail: { on: false } }),
+      row("2027-01-11T18:00:20Z", "video_sound", { detail: { on: true } }),
+      row("2027-01-11T18:00:40Z", "video_progress", { detail: { pct: 75 } }),
+    ])
+    expect(s.sound).toBe("turned_on")
+    expect(s.sound_words).toBe("turned the sound on partway")
+    expect(s.heat).toContain("watched 75% of the video, turned the sound on partway")
+    const on = summarizeScans([row("2027-01-11T18:00:00Z", "scan"), row("2027-01-11T18:00:05Z", "video_sound", { detail: { on: true } }), row("2027-01-11T18:00:40Z", "video_progress", { detail: { pct: 75 } })])
+    expect(on.heat).toContain("watched 75% of the video with sound on")
+    expect(summarizeScans([row("2027-01-11T18:00:00Z", "scan")]).sound_words).toBeNull()
+  })
+  it("which parts of the page they stopped on, with seconds", () => {
+    const s = summarizeScans([
+      row("2027-01-11T18:00:00Z", "scan"),
+      row("2027-01-11T18:00:05Z", "section_view", { detail: { section: "how" } }),
+      row("2027-01-11T18:00:30Z", "section_time", { detail: { sections: { reviews: 10, how: 9 } } }),
+      row("2027-01-11T18:01:00Z", "section_time", { detail: { sections: { reviews: 14, how: 9 } } }),
+      row("2027-01-11T18:01:05Z", "section_view", { detail: { section: "optout" } }),
+    ])
+    expect(s.sections_words).toBe("Reviews 14 s, How it works 9 s, Opt-out")
+    expect(s.heat).toContain("stopped longest on Reviews (14 s)")
+    expect(scanTimeline([row("2027-01-11T18:00:05Z", "section_view", { detail: { section: "how" } })])).toEqual([])
+  })
+  it("cold feet is counted and said plainly", () => {
+    const s = summarizeScans([
+      row("2027-01-11T18:00:00Z", "scan"),
+      row("2027-01-11T18:01:00Z", "tap_call"),
+      row("2027-01-11T18:11:00Z", "cold_feet", { detail: { tap_ts: "2027-01-11T18:01:00Z" } }),
+    ])
+    expect(s.cold_feet).toBe(1)
+    expect(s.heat).toBe("Scanned once, tapped Call, no call came in")
+    expect(scanTimeline([row("2027-01-11T18:11:00Z", "cold_feet")])[0].text).toBe("Tapped Call, but no call came in within 10 minutes")
   })
 })

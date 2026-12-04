@@ -16,7 +16,8 @@ vi.mock("@vercel/functions", () => ({ waitUntil: () => {} }))
 vi.mock("@/lib/dnc", () => ({ dncListFields: () => ({}) }))
 vi.mock("@/lib/mailMatch", () => ({ linkMailRecordToCluster: async () => 0 }))
 
-import { recordScanEvents, scanPage, websiteSecretOk, type ScanEffects, type ScanEventInsert, type ScanStore, type ScanCampaign } from "@/lib/scanServer"
+import { recordScanEvents, scanPage, sweepColdFeet, websiteSecretOk, type ColdFeetStore, type ScanEffects, type ScanEventInsert, type ScanStore, type ScanCampaign, type TapCallRow } from "@/lib/scanServer"
+import { summarizeScans } from "@/lib/scan"
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Mobile/15E148 Safari/604.1"
 const ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0 Mobile Safari/537.36"
@@ -137,7 +138,7 @@ describe("events", () => {
     expect(alerts).toHaveLength(0)
   })
 
-  it("first scan alerts once ever; video_complete once per Pacific day", async () => {
+  it("scan alerts once per Pacific day: first scan, then back again; video_complete the same", async () => {
     const { store, events } = memoryStore({ firstDrop: "2027-01-05" })
     const { fx, alerts } = fakeEffects()
     await send(store, fx, body([{ event: "scan" }, { event: "video_complete" }]), DAY1)
@@ -145,14 +146,44 @@ describe("events", () => {
     expect(alerts[0]).toContain("Letter scanned")
     expect(alerts[0]).toContain("first scan")
     expect(alerts[0]).toContain("Pat Example")
+    expect(alerts[0]).toContain("123 Test St, Sampletown · 4 units")
+    expect(alerts[0]).toContain("Letter B")
     expect(alerts[0]).not.toMatch(/^TEST/)
     await send(store, fx, body([{ event: "scan" }, { event: "video_complete" }]), DAY1_LATER)
     expect(alerts).toHaveLength(2)
     await send(store, fx, body([{ event: "scan" }, { event: "video_complete" }]), DAY2)
-    expect(alerts).toHaveLength(3)
-    expect(alerts[2]).toContain("watched the whole video")
+    expect(alerts).toHaveLength(4)
+    expect(alerts[2]).toContain("back again: visit 2, 1 day after the first")
+    expect(alerts[3]).toContain("watched the whole video")
     expect(events.every(e => !e.is_test)).toBe(true)
     expect(events).toHaveLength(6)
+  })
+
+  it("Call and Text taps alert once per day each, with a line of context", async () => {
+    const { store } = memoryStore({ firstDrop: "2027-01-05" })
+    const { fx, alerts } = fakeEffects()
+    await send(store, fx, body([{ event: "video_sound", detail: { on: true } }, { event: "video_progress", detail: { pct: 75 } }, { event: "tap_call" }, { event: "tap_text" }]), DAY1)
+    await send(store, fx, body([{ event: "tap_call" }]), DAY1)
+    expect(alerts).toHaveLength(2)
+    expect(alerts[0]).toContain("tapped Call")
+    expect(alerts[0]).toContain("watched 75% of the video with sound on")
+    expect(alerts[1]).toContain("tapped Text")
+  })
+
+  it("alert switch: alerts off sends nothing (side effects still happen); a dropped kind is not sent", async () => {
+    const base = { lines: { B: "+16506803671" }, text_body: "", video: { id: "v", src: "", src_small: null, poster: null, label: null } }
+    const off = memoryStore({ firstDrop: "2027-01-05" })
+    const a = fakeEffects()
+    a.fx.settings = () => ({ ...base, alerts: false, alert_events: null })
+    await send(off.store, a.fx, body([{ event: "scan" }, { event: "tap_call" }, { event: "optout" }]), DAY1)
+    expect(a.alerts).toEqual([])
+    expect(a.dnc).toEqual([record.id])
+    const some = memoryStore({ firstDrop: "2027-01-05" })
+    const b = fakeEffects()
+    b.fx.settings = () => ({ ...base, alerts: true, alert_events: ["scan", "video_complete"] })
+    await send(some.store, b.fx, body([{ event: "scan" }, { event: "tap_call" }, { event: "video_complete" }]), DAY1)
+    expect(b.alerts).toHaveLength(2)
+    expect(b.alerts.some(t => t.includes("Letter page</b> — tapped Call"))).toBe(false)
   })
 
   it("a second device alerts; the same device again does not", async () => {
@@ -162,7 +193,8 @@ describe("events", () => {
     await send(store, fx, body([{ event: "page_view" }], "visitor-one"), DAY1)
     expect(alerts).toHaveLength(1)
     const r = await send(store, fx, body([{ event: "scan" }], "visitor-two", ANDROID), DAY1)
-    expect(r.effects.map(e => e.kind)).toEqual(["first_scan", "new_device"])
+    expect(r.effects.map(e => e.kind)).toEqual(["scan", "second_device"])
+    // Its scan is the record's second today (claimed already); the new device alerts.
     expect(alerts).toHaveLength(2)
     expect(alerts[1]).toContain("another device (2 devices now)")
     await send(store, fx, body([{ event: "page_view" }], "visitor-two", ANDROID), DAY1)
@@ -193,7 +225,7 @@ describe("events", () => {
     }
   })
 
-  it("test scans don't use up the real first-scan alert", async () => {
+  it("test scans don't use up the real scan alert", async () => {
     const { store } = memoryStore({ firstDrop: "2027-01-21" })
     const { fx, alerts } = fakeEffects()
     await send(store, fx, body([{ event: "scan" }]), DAY1) // Jan 20: test
@@ -212,5 +244,91 @@ describe("events", () => {
     fail = false
     await send(store, flaky, body([{ event: "scan" }]), DAY1)
     expect(alerts).toHaveLength(1)
+  })
+})
+
+describe("cold feet sweep", () => {
+  const LINE_B = "+16506803671"
+  function coldStore(opts: { firstDrop: string | null }, calls: { line: string; at: string }[]) {
+    const m = memoryStore(opts)
+    const store: ColdFeetStore = {
+      ...m.store,
+      recordById: async id => (id === record.id ? m.store.recordByCode("abc1234") : null),
+      tapCalls: async (from, to) =>
+        m.events
+          .map((e, i) => ({ ...e, id: i + 1 }))
+          .filter(e => e.event === "tap_call" && e.created_at >= from.toISOString() && e.created_at <= to.toISOString()) as unknown as TapCallRow[],
+      inboundCall: async (line, from, to) => calls.some(c => c.line === line && c.at >= from.toISOString() && c.at <= to.toISOString()),
+    }
+    return { ...m, store }
+  }
+  const TAP = new Date("2027-01-20T18:00:00Z")
+  const LATER = new Date("2027-01-20T18:20:00Z")
+  const tap = (s: ScanStore, fx: ScanEffects, detail: Record<string, unknown> = {}) => send(s, fx, body([{ event: "tap_call", detail }]), TAP)
+
+  it("a call on the line inside the 10 minutes → no row, no alert", async () => {
+    const c = coldStore({ firstDrop: "2027-01-05" }, [{ line: LINE_B, at: "2027-01-20T18:04:00Z" }])
+    const { fx, alerts } = fakeEffects()
+    await tap(c.store, fx)
+    alerts.length = 0
+    const out = await sweepColdFeet(c.store, fx, LATER)
+    expect(out.map(o => o.reason)).toEqual(["called"])
+    expect(c.events.filter(e => e.event === "cold_feet")).toHaveLength(0)
+    expect(alerts).toHaveLength(0)
+  })
+
+  it("no call → one cold_feet row and one alert; a second sweep adds nothing", async () => {
+    // A call after the window, and one on another line, don't count.
+    const c = coldStore({ firstDrop: "2027-01-05" }, [{ line: LINE_B, at: "2027-01-20T18:15:00Z" }, { line: "+16504364279", at: "2027-01-20T18:03:00Z" }])
+    const { fx, alerts } = fakeEffects()
+    await tap(c.store, fx)
+    alerts.length = 0
+    const first = await sweepColdFeet(c.store, fx, LATER)
+    expect(first.map(o => o.reason)).toEqual(["cold_feet"])
+    const rows = c.events.filter(e => e.event === "cold_feet")
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ mail_record_id: record.id, is_test: false, detail: { tap_ts: TAP.toISOString(), number: LINE_B } })
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toContain("no call came in")
+    expect(alerts[0]).toContain("Pat Example")
+    const again = await sweepColdFeet(c.store, fx, new Date("2027-01-20T18:40:00Z"))
+    expect(again.map(o => o.reason)).toEqual(["done_before"])
+    expect(c.events.filter(e => e.event === "cold_feet")).toHaveLength(1)
+    expect(alerts).toHaveLength(1)
+    const sum = summarizeScans(c.events.map((e, i) => ({ ...e, id: i + 1 })))
+    expect(sum.cold_feet).toBe(1)
+  })
+
+  it("uses the number the tap sent; leaves taps under 10 minutes old alone", async () => {
+    const c = coldStore({ firstDrop: "2027-01-05" }, [{ line: "+16504364279", at: "2027-01-20T18:02:00Z" }])
+    const { fx } = fakeEffects()
+    await tap(c.store, fx, { number: "+16504364279" })
+    expect(await sweepColdFeet(c.store, fx, new Date("2027-01-20T18:05:00Z"))).toEqual([])
+    expect((await sweepColdFeet(c.store, fx, LATER)).map(o => o.reason)).toEqual(["called"])
+  })
+
+  it("a test tap: row stored as test, TEST alert, never counted as real", async () => {
+    const c = coldStore({ firstDrop: null }, [])
+    const { fx, alerts } = fakeEffects()
+    await tap(c.store, fx)
+    alerts.length = 0
+    await sweepColdFeet(c.store, fx, LATER)
+    const row = c.events.find(e => e.event === "cold_feet")
+    expect(row?.is_test).toBe(true)
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatch(/^TEST · /)
+    const real = summarizeScans(c.events.filter(e => !e.is_test).map((e, i) => ({ ...e, id: i + 1 })))
+    expect(real.cold_feet).toBe(0)
+  })
+
+  it("the cold_feet alert respects the switch", async () => {
+    const c = coldStore({ firstDrop: "2027-01-05" }, [])
+    const { fx, alerts } = fakeEffects()
+    await tap(c.store, fx)
+    alerts.length = 0
+    fx.settings = () => ({ lines: { B: LINE_B }, text_body: "", video: { id: "v", src: "", src_small: null, poster: null, label: null }, alerts: true, alert_events: ["scan"] })
+    await sweepColdFeet(c.store, fx, LATER)
+    expect(c.events.filter(e => e.event === "cold_feet")).toHaveLength(1)
+    expect(alerts).toEqual([])
   })
 })
