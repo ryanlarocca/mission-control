@@ -249,3 +249,29 @@ the Task 1 `mail_records` columns exist.
 The full Task 3 spec is in the session prompt (the website repo is separate).
 It builds `/q/<code>`, the site-wide tracker, and `api/scan.js`, a thin proxy to
 the two Mission Control endpoints above.
+
+## Addendum — 2026-12-03 evening (approved by the owner, sent to the Task 2 and Task 3 sessions)
+
+**Three more signals**
+- `video_sound` (`detail.on` true / false): sent when the video first plays and on
+  each real change. Summary: sound on / muted the whole time / turned on partway.
+- `section_view` (`detail.section`) once per section per page load after half of it
+  has been on screen for 2 s, and `section_time` (`detail.sections` = id → seconds)
+  when the page is hidden. Section ids: `top`, `video`, `contact`, `how`, `options`,
+  `reviews`, `nearby`, `optout`.
+- `cold_feet`: written by the server, not the page. A `tap_call` with no inbound
+  call on the tapped line in the 10 minutes after it. Found by a scheduled sweep
+  (`app/api/scan/sweep`), one row per tap. `tap_call` / `tap_text` are sent by
+  beacon before the phone leaves the page and carry `detail.number`.
+
+**Alerts** (Telegram, each at most once per record per event type per Pacific day)
+- `scan` on any day (first ever = "first scan"; later days = "back again: visit N,
+  D days after the first"), `video_complete`, `tap_option`, `checkback`,
+  `form_submit`, `optout`, second device, `tap_call`, `tap_text`, `cold_feet`.
+- Each says who, the building, the letter version, what happened, and one line of
+  context from the summary.
+- Off switch per parent campaign in `config/scan-page.json`: `alerts` (true / false)
+  and `alert_events` (the list). No code change to turn one kind or all of them off.
+
+**Card block**: its own block, never written into `leads.notes`, a transcript or any
+other free-text field. Collapsed to the heat line + last seen; tap for the timeline.
