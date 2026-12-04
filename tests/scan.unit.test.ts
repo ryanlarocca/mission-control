@@ -86,8 +86,9 @@ describe("parseScanBatch", () => {
     expect(b.device).toBe("iphone")
     expect(b.city).toBe("Sampletown")
   })
-  it("caps detail at 2 KB", () => {
-    expect(capDetail({ note: "x".repeat(3000) })).toEqual({ _truncated: true })
+  it("caps detail at 4 KB (the full letter form fits)", () => {
+    expect(capDetail({ note: "x".repeat(5000) })).toEqual({ _truncated: true })
+    expect(capDetail({ note: "x".repeat(3000) })).toEqual({ note: "x".repeat(3000) })
     expect(capDetail({ pct: 50 })).toEqual({ pct: 50 })
     expect(capDetail([1, 2])).toEqual({})
   })
@@ -124,7 +125,7 @@ describe("page payload", () => {
       expect(json).not.toContain(secret)
     }
     expect(Object.keys(p).sort()).toEqual(
-      ["ok", "code", "version", "test", "opted_out", "property", "owned_since", "units", "has_photo", "call_number", "call_display", "text_number", "text_body", "video", "nearby"].sort()
+      ["ok", "code", "version", "test", "opted_out", "property", "owned_since", "units", "facts", "map", "email", "has_photo", "call_number", "call_display", "text_number", "text_body", "video", "nearby"].sort()
     )
   })
   it("fills the contract fields", () => {

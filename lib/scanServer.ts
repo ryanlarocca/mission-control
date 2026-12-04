@@ -28,6 +28,9 @@ import {
   scanVisit,
   tappedLine,
   isTestScan,
+  cleanFacts,
+  letterFormClaimKeys,
+  parseLetterForm,
   normalizeScanCode,
   parseScanBatch,
   pacificDay,
@@ -36,7 +39,9 @@ import {
   scanClaimKey,
   summarizeScans,
   type IncomingEvent,
+  type LetterForm,
   type ScanAlertKind,
+  type ScanPropertyFacts,
   type ScanBatch,
   type ScanDevice,
   type ScanEventRow,
@@ -90,14 +95,16 @@ export interface ScanStore {
   optedOut(record: ScanRecord, isTest: boolean): Promise<boolean>
   photoStatus(recordId: string): Promise<PhotoStatus | null>
   savePhotoStatus(recordId: string, status: PhotoStatus, stored: boolean): Promise<void>
+  /** County-record facts for the page's table (scan_property_facts); null when none are loaded. */
+  facts?(recordId: string): Promise<ScanPropertyFacts | null>
 }
 
 export interface ScanEffects {
   alert(text: string, about: LinkedLead | null): Promise<boolean>
   /** Put the building + mailing address on the do-not-contact list. Returns a line for the alert. */
   addDoNotContact(record: ScanRecord): Promise<{ ok: boolean; line: string }>
-  /** Create the website-form lead for a form_submit. Returns a line for the alert and whether the lead's own alert went out. */
-  createLead(record: ScanRecord, event: IncomingEvent): Promise<{ ok: boolean; line: string; alerted: boolean }>
+  /** Create the website-form lead for a checked form. Returns a line for the alert and whether the lead's own alert went out. */
+  createLead(record: ScanRecord, form: LetterForm, settings: ScanPageSettings): Promise<{ ok: boolean; line: string; alerted: boolean }>
   /** Page settings per parent campaign; defaults to config/scan-page.json (tests pass their own). */
   settings?: (parentCampaignId: string) => ScanPageSettings
 }
@@ -124,8 +131,12 @@ export async function scanPage(
   const campaign = await store.campaign(record.campaign_id)
   const parentId = campaign ? campaign.parent_campaign_id ?? campaign.id : record.campaign_id
   const test = isTestScan(record, campaign?.first_drop_date, now)
-  const [optedOut, hasPhoto] = await Promise.all([store.optedOut(record, test), photoAvailable(store, record, photo)])
-  return { status: 200, body: buildPagePayload({ record, parentCampaignId: parentId, test, optedOut, hasPhoto }) }
+  const [optedOut, hasPhoto, facts] = await Promise.all([
+    store.optedOut(record, test),
+    photoAvailable(store, record, photo),
+    store.facts ? store.facts(record.id).catch(() => null) : Promise.resolve(null),
+  ])
+  return { status: 200, body: buildPagePayload({ record, parentCampaignId: parentId, test, optedOut, hasPhoto, facts }) }
 }
 
 /** has_photo: only with the key set and a cached (or fresh) OK from the metadata call. */
@@ -242,12 +253,31 @@ async function applyEffects(
   let context: { events: ScanEventRow[]; heat: string; lead: LinkedLead | null } | null = null
   const place = [source.city, source.region].filter(Boolean).join(", ") || null
   for (const p of planned) {
-    const key = scanClaimKey(p.kind, test, p.event?.at ?? now)
+    // The letter form: checked before anything is claimed. Spam (trap box,
+    // too fast, links) and a form with no name / no way to reach them make
+    // nothing: the event stays stored, quietly.
+    let form: LetterForm | null = null
+    if (p.kind === "form_submit") {
+      const check = parseLetterForm(p.event?.detail)
+      if (!check.ok) {
+        console.warn(`[scan] form dropped (${check.reason}) for record ${record.id}`)
+        out.push({ kind: p.kind, claimed: false, alerted: false })
+        continue
+      }
+      form = check.form
+    }
+    // A form may make up to LETTER_FORM_DAILY_CAP leads per letter per day; every other kind once.
+    const keys = p.kind === "form_submit" ? letterFormClaimKeys(test, p.event?.at ?? now) : [scanClaimKey(p.kind, test, p.event?.at ?? now)]
+    let key = keys[0]
     let claimed = false
-    try {
-      claimed = await store.claim(record.id, key)
-    } catch (e) {
-      console.error("[scan] claim failed:", e instanceof Error ? e.message : String(e))
+    for (const k of keys) {
+      try {
+        claimed = await store.claim(record.id, k)
+      } catch (e) {
+        console.error("[scan] claim failed:", e instanceof Error ? e.message : String(e))
+        break
+      }
+      if (claimed) { key = k; break }
     }
     if (!claimed) { out.push({ kind: p.kind, claimed: false, alerted: false }); continue }
     try {
@@ -267,10 +297,10 @@ async function applyEffects(
           if (context.lead) extra.push("⚠️ Their card isn't marked do-not-contact — check it.")
         }
       }
-      if (p.kind === "form_submit" && p.event) {
+      if (p.kind === "form_submit" && form) {
         if (test) extra.push("🧪 Test letter — no lead made.")
         else {
-          const lead = await fx.createLead(record, p.event)
+          const lead = await fx.createLead(record, form, settings)
           result.lead = lead.ok
           // The website-form intake sends the usual new-lead alert, which
           // names the mailing: one alert, not two.
@@ -459,6 +489,16 @@ export function supabaseScanStore(sb: SupabaseClient): ColdFeetStore {
     async photoStatus(recordId) {
       const { data } = await sb.from("scan_photo_checks").select("status").eq("mail_record_id", recordId).maybeSingle()
       return ((data?.status as PhotoStatus | undefined) ?? null)
+    },
+    async facts(recordId) {
+      // Missing table (migration not applied yet) or no row → no table on the page.
+      const { data, error } = await sb
+        .from("scan_property_facts")
+        .select("lot_sqft, building_sqft, year_built, units, stories")
+        .eq("mail_record_id", recordId)
+        .maybeSingle()
+      if (error) return null
+      return cleanFacts(data as Partial<ScanPropertyFacts> | null)
     },
     async savePhotoStatus(recordId, status, stored) {
       const { error } = await sb

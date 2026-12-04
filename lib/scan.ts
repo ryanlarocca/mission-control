@@ -28,7 +28,7 @@ export function normalizeScanCode(raw: unknown): string | null {
 
 export const EVENT_NAME_RE = /^[a-z0-9_]{1,40}$/
 export const MAX_EVENTS_PER_CALL = 50
-export const MAX_DETAIL_BYTES = 2048
+export const MAX_DETAIL_BYTES = 4096
 
 export type ScanDevice = "iphone" | "android" | "tablet" | "desktop" | "other"
 
@@ -216,6 +216,10 @@ export interface ScanPageSettings {
   alerts: boolean
   /** The alert kinds that are sent; null = all of them (SCAN_ALERT_KINDS). */
   alert_events: string[] | null
+  /** The address printed on the page (Email button + Copy) and the thank-you email's From. */
+  email?: string | null
+  /** The Workspace mailbox that owns `email` as a send-as alias (the thank-you email goes out through it). */
+  email_mailbox?: string | null
 }
 
 type ScanPageConfigEntry = Partial<ScanPageSettings> & { name?: string }
@@ -238,6 +242,8 @@ export function scanPageSettings(
     video: pick("video") as ScanVideo,
     alerts: pick("alerts") !== false,
     alert_events: Array.isArray(events) ? events.map(String) : null,
+    email: typeof pick("email") === "string" && pick("email") ? String(pick("email")) : null,
+    email_mailbox: typeof pick("email_mailbox") === "string" && pick("email_mailbox") ? String(pick("email_mailbox")) : null,
   }
 }
 
@@ -266,6 +272,39 @@ export function displayPhone(e164: string): string {
   return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : e164
 }
 
+/**
+ * County-record facts about the letter's building (scan_property_facts,
+ * loaded from the vendor file by the main parcel). Shown on the page under
+ * the map as "Source: county records"; a blank one is simply left off.
+ * No bedrooms / bathrooms (Ryan 12-4: too spotty).
+ */
+export interface ScanPropertyFacts {
+  lot_sqft: number | null
+  building_sqft: number | null
+  year_built: number | null
+  units: number | null
+  stories: number | null
+}
+
+const posNum = (v: unknown, max: number): number | null => {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN
+  return Number.isFinite(n) && n > 0 && n <= max ? n : null
+}
+
+/** Only believable numbers survive; all blank → null (the page shows no table). */
+export function cleanFacts(raw: Partial<Record<keyof ScanPropertyFacts, unknown>> | null | undefined): ScanPropertyFacts | null {
+  if (!raw) return null
+  const year = posNum(raw.year_built, new Date().getFullYear())
+  const f: ScanPropertyFacts = {
+    lot_sqft: posNum(raw.lot_sqft, 50_000_000) === null ? null : Math.round(posNum(raw.lot_sqft, 50_000_000) as number),
+    building_sqft: posNum(raw.building_sqft, 5_000_000) === null ? null : Math.round(posNum(raw.building_sqft, 5_000_000) as number),
+    year_built: year !== null && year >= 1800 ? Math.round(year) : null,
+    units: posNum(raw.units, 5000) === null ? null : Math.round(posNum(raw.units, 5000) as number),
+    stories: posNum(raw.stories, 100),
+  }
+  return Object.values(f).some(v => v !== null) ? f : null
+}
+
 export interface ScanPagePayload {
   ok: true
   code: string
@@ -275,6 +314,12 @@ export interface ScanPagePayload {
   property: { address: string | null; city: string | null; state: string; zip: string | null }
   owned_since: number | null
   units: number | null
+  /** County-record facts for the table under the map; null = no table. */
+  facts: ScanPropertyFacts | null
+  /** The building's pin for the map (the page falls back to the address when null). */
+  map: { lat: number; lng: number } | null
+  /** The letter version's own email address (Email button + Copy). */
+  email: string | null
   has_photo: boolean
   call_number: string | null
   call_display: string | null
@@ -291,6 +336,7 @@ export function buildPagePayload(args: {
   test: boolean
   optedOut: boolean
   hasPhoto: boolean
+  facts?: ScanPropertyFacts | null
 }): ScanPagePayload {
   const { record } = args
   const settings = scanPageSettings(args.parentCampaignId)
@@ -306,6 +352,9 @@ export function buildPagePayload(args: {
     property: { address: street, city: record.site_city?.trim() || null, state: "CA", zip: record.site_zip?.trim() || null },
     owned_since: typeof record.owned_since === "number" ? record.owned_since : null,
     units: typeof record.units === "number" ? record.units : null,
+    facts: withUnits(cleanFacts(args.facts ?? null), record.units),
+    map: validLatLng(record.latitude, record.longitude),
+    email: settings.email ?? null,
     has_photo: args.hasPhoto,
     call_number: line,
     call_display: line ? displayPhone(line) : null,
@@ -314,6 +363,129 @@ export function buildPagePayload(args: {
     video: settings.video,
     nearby: null,
   }
+}
+
+/** The letter's own unit count (from the list build) wins over the vendor's main-parcel count. */
+function withUnits(f: ScanPropertyFacts | null, units: number | null): ScanPropertyFacts | null {
+  const u = typeof units === "number" && units > 0 ? units : null
+  if (!f) return u === null ? null : { lot_sqft: null, building_sqft: null, year_built: null, units: u, stories: null }
+  return u === null ? f : { ...f, units: u }
+}
+
+function validLatLng(lat: unknown, lng: unknown): { lat: number; lng: number } | null {
+  const a = typeof lat === "number" ? lat : Number(lat), o = typeof lng === "number" ? lng : Number(lng)
+  if (!Number.isFinite(a) || !Number.isFinite(o) || a === 0 || o === 0 || Math.abs(a) > 90 || Math.abs(o) > 180) return null
+  return { lat: a, lng: o }
+}
+
+// ── The letter page form (Ryan 12-4) ──────────────────────────────────────
+//
+// Two forms on the page: "I'd like an offer" (number) and "just curious"
+// (curious). Name is required, and a phone OR an email. The guards run here,
+// on the server, whatever the page did: a filled hidden trap box or a send
+// faster than a person can type is dropped quietly, every field is capped,
+// and each letter makes at most LETTER_FORM_DAILY_CAP leads a day.
+
+export const LETTER_FORM_MIN_MS = 3000
+export const LETTER_FORM_DAILY_CAP = 3
+export const LETTER_FORM_LIMITS = {
+  name: 80, email: 120, building: 160, details: 1000, price: 60, timing: 40, best_time: 80, owner: 40,
+} as const
+export const LETTER_TIMING_WORDS: Record<string, string> = { now: "Now", "6m": "In the next 6 months", exploring: "Just exploring" }
+export const LETTER_OWNER_WORDS: Record<string, string> = { owner: "Owner", family: "Family of the owner", manager: "Manager" }
+
+export type LetterFormOption = "number" | "curious"
+export interface LetterForm {
+  option: LetterFormOption
+  name: string
+  /** E.164, or null when they gave only an email. */
+  phone: string | null
+  email: string | null
+  building: string | null
+  details: string | null
+  price: string | null
+  timing: string | null
+  best_time: string | null
+  owner: string | null
+}
+export type LetterFormCheck = { ok: true; form: LetterForm } | { ok: false; reason: "spam" | "no_name" | "no_contact" }
+
+const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[A-Za-z]{2,}$/
+const LINK_RE = /https?:\/\/|www\./i
+
+/** "(408) 555-0100" → "+14085550100"; anything that isn't a real US number → null. */
+export function letterPhone(raw: unknown): string | null {
+  let d = typeof raw === "string" ? raw.replace(/\D/g, "") : ""
+  if (d.length === 11 && d.startsWith("1")) d = d.slice(1)
+  return /^[2-9]\d{2}[2-9]\d{6}$/.test(d) ? `+1${d}` : null
+}
+
+export function letterEmail(raw: unknown): string | null {
+  const s = typeof raw === "string" ? raw.trim().toLowerCase() : ""
+  return s.length <= LETTER_FORM_LIMITS.email && EMAIL_RE.test(s) ? s : null
+}
+
+/** The page's form_submit detail → a clean form, or why it isn't one. */
+export function parseLetterForm(detail: Record<string, unknown> | null | undefined): LetterFormCheck {
+  const d = detail ?? {}
+  const text = (k: string, max: number): string | null => {
+    const v = d[k]
+    if (typeof v !== "string") return null
+    const s = v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, max)
+    return s || null
+  }
+  // Trap box (hidden from people) filled, or sent faster than a person can type.
+  if (typeof d.hp === "string" && d.hp.trim()) return { ok: false, reason: "spam" }
+  const elapsed = typeof d.elapsed_ms === "number" ? d.elapsed_ms : Number(d.elapsed_ms)
+  if (!Number.isFinite(elapsed) || elapsed < LETTER_FORM_MIN_MS) return { ok: false, reason: "spam" }
+  const name = text("name", LETTER_FORM_LIMITS.name)
+  if (name && LINK_RE.test(name)) return { ok: false, reason: "spam" }
+  const details = text("details", LETTER_FORM_LIMITS.details) ?? text("note", LETTER_FORM_LIMITS.details)
+  if (details && (details.match(/https?:\/\//gi) ?? []).length > 2) return { ok: false, reason: "spam" }
+  if (!name || !/[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(name)) return { ok: false, reason: "no_name" }
+  const phone = letterPhone(d.phone)
+  const email = letterEmail(d.email)
+  if (!phone && !email) return { ok: false, reason: "no_contact" }
+  const option: LetterFormOption = d.option === "curious" ? "curious" : "number"
+  const timing = typeof d.timing === "string" ? LETTER_TIMING_WORDS[d.timing] ?? null : null
+  const owner = typeof d.owner === "string" ? LETTER_OWNER_WORDS[d.owner] ?? null : null
+  return {
+    ok: true,
+    form: {
+      option, name, phone, email,
+      building: text("building", LETTER_FORM_LIMITS.building),
+      details,
+      price: option === "number" ? text("price", LETTER_FORM_LIMITS.price) : null,
+      timing: option === "number" ? timing : null,
+      best_time: option === "number" ? text("best_time", LETTER_FORM_LIMITS.best_time) : null,
+      owner: option === "number" ? owner : null,
+    },
+  }
+}
+
+/** The claim keys for a letter's forms that day: up to LETTER_FORM_DAILY_CAP leads per letter per Pacific day. */
+export function letterFormClaimKeys(test: boolean, at: Date): string[] {
+  const base = scanClaimKey("form_submit", test, at)
+  return Array.from({ length: LETTER_FORM_DAILY_CAP }, (_, i) => (i === 0 ? base : `${base}:${i + 1}`))
+}
+
+/** The form as plain lines: the lead's message, the alert, the card. */
+export function letterFormLines(f: LetterForm, letterStreet: string | null): string[] {
+  const lines = [f.option === "curious" ? "From the letter page: curious what the building is worth" : "From the letter page: wants a cash offer"]
+  const building = f.building || letterStreet
+  if (building) lines.push(`Building: ${building}${f.building && letterStreet && !sameStreet(f.building, letterStreet) ? ` (the letter was about ${letterStreet})` : ""}`)
+  if (f.owner) lines.push(`Owner? ${f.owner}`)
+  if (f.price) lines.push(`Price in mind: ${f.price}`)
+  if (f.timing) lines.push(`When: ${f.timing}`)
+  if (f.best_time) lines.push(`Best time to reach: ${f.best_time}`)
+  if (f.details) lines.push(`Rents / condition / details: ${f.details}`)
+  if (!f.phone) lines.push("No phone given: reply by email")
+  return lines
+}
+
+function sameStreet(a: string, b: string): boolean {
+  const n = (s: string) => s.toLowerCase().split(",")[0].replace(/[^a-z0-9]/g, "")
+  return n(a) === n(b) || n(a).startsWith(n(b)) || n(b).startsWith(n(a))
 }
 
 // ── Side effects: what deserves an alert ──────────────────────────────────
@@ -434,8 +606,11 @@ export function scanAlertText(args: {
     [version ? `Letter ${version}` : null, DEVICE_LABEL[args.device], args.place ? escHtml(args.place) : null].filter(Boolean).join(" · "),
   ]
   if (kind === "form_submit") {
+    if (typeof d.name === "string" && d.name.trim()) lines.push(`🙋 ${escHtml(d.name.trim().slice(0, 80))}`)
     if (typeof d.phone === "string" && d.phone.trim()) lines.push(`📞 ${escHtml(d.phone.trim().slice(0, 40))}`)
-    if (typeof d.note === "string" && d.note.trim()) lines.push(`💬 "${escHtml(d.note.trim().slice(0, 300))}"`)
+    if (typeof d.email === "string" && d.email.trim()) lines.push(`✉️ ${escHtml(d.email.trim().slice(0, 120))}`)
+    const note = typeof d.details === "string" && d.details.trim() ? d.details : d.note
+    if (typeof note === "string" && note.trim()) lines.push(`💬 "${escHtml(note.trim().slice(0, 300))}"`)
   }
   if (args.cardName) lines.push(`🗂 Already a card: ${escHtml(args.cardName)}`)
   if (args.heat) lines.push("", `🔥 ${escHtml(args.heat)}`)
@@ -510,9 +685,12 @@ export function describeScanEvent(e: Pick<ScanEventRow, "event" | "path" | "deta
     case "checkback": return `Asked to hear back in ${CHECKBACK_WORDS[String(d.when)] ?? String(d.when ?? "a while")}`
     case "form_open": return "Opened the form"
     case "form_submit": {
+      const who = typeof d.name === "string" && d.name.trim() ? ` as ${d.name.trim().slice(0, 80)}` : ""
       const phone = typeof d.phone === "string" && d.phone.trim() ? ` with the number ${d.phone.trim().slice(0, 40)}` : ""
-      const note = typeof d.note === "string" && d.note.trim() ? `: "${d.note.trim().slice(0, 200)}"` : ""
-      return `Sent the form${phone}${note}`
+      const email = typeof d.email === "string" && d.email.trim() ? `${phone ? " and" : " with"} the email ${d.email.trim().slice(0, 120)}` : ""
+      const raw = typeof d.details === "string" && d.details.trim() ? d.details : d.note
+      const note = typeof raw === "string" && raw.trim() ? `: "${raw.trim().slice(0, 200)}"` : ""
+      return `Sent the ${d.option === "curious" ? "\"just curious\" " : ""}form${who}${phone}${email}${note}`
     }
     case "optout": return "Asked to be taken off the mailing list"
     case "link_click": {

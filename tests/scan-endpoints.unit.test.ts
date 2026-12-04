@@ -204,7 +204,7 @@ describe("events", () => {
   it("opt-out and form submit: do-not-contact write and lead for real letters", async () => {
     const { store } = memoryStore({ firstDrop: "2027-01-05" })
     const { fx, alerts, dnc, leads } = fakeEffects()
-    await send(store, fx, body([{ event: "optout" }, { event: "form_submit", detail: { phone: "(408) 555-0100", option: "number" } }]), DAY1)
+    await send(store, fx, body([{ event: "optout" }, { event: "form_submit", detail: { name: "Pat Example", phone: "(408) 555-0100", option: "number", elapsed_ms: 20000 } }]), DAY1)
     expect(dnc).toEqual([record.id])
     expect(leads).toEqual([record.id])
     // The opt-out alert, and no second alert for the form (the website-form intake alerts).
@@ -216,7 +216,7 @@ describe("events", () => {
   it("test mode (before the drop, or a seed): TEST alerts, no do-not-contact, no lead", async () => {
     for (const s of [memoryStore({ firstDrop: "2027-02-01" }), memoryStore({ firstDrop: null }), memoryStore({ firstDrop: "2027-01-05", seed: true })]) {
       const { fx, alerts, dnc, leads } = fakeEffects()
-      await send(s.store, fx, body([{ event: "scan" }, { event: "optout" }, { event: "form_submit", detail: { phone: "4085550100" } }]), DAY1)
+      await send(s.store, fx, body([{ event: "scan" }, { event: "optout" }, { event: "form_submit", detail: { name: "Pat", phone: "4085550100", elapsed_ms: 20000 } }]), DAY1)
       expect(s.events.every(e => e.is_test)).toBe(true)
       expect(alerts).toHaveLength(3)
       expect(alerts.every(a => a.startsWith("TEST · "))).toBe(true)

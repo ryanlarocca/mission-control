@@ -17,14 +17,19 @@ import {
   esc,
   firstText,
   isBusinessHours,
+  letterSender,
+  letterThankYouEmail,
+  pacificDate,
   ladderReason,
   pingTelegram,
+  type AutoEmailSender,
   sendAutoEmail,
   sendAutoText,
   syncLadder,
   type FormRow,
 } from "@/lib/websiteLead"
 import { screenVendorPitch, vendorPitchAlert, vendorPitchColumns } from "@/lib/vendorPitch"
+import { sendTelegramAlert as sendAlertAbout } from "@/lib/leads"
 
 // lrghomes.com contact form → Mission Control (Ryan, 2026-11-02 — website
 // leads are call-first; lib/websiteLead.ts has the whole flow). The site's
@@ -61,6 +66,22 @@ function authorized(request: NextRequest): boolean {
 }
 
 const str = (v: unknown, max = 500): string => (typeof v === "string" ? v.trim().slice(0, max) : "")
+const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[A-Za-z]{2,}$/
+
+// From the letter page (app/api/scan/effects.ts, 2026-12-04): which button,
+// the building's street, and the letter version's own address + line for the
+// thank-you email. Only our own domain is accepted as a sender.
+interface LetterInfo { kind: "number" | "curious"; street: string | null; sender: AutoEmailSender | null; line: string | null }
+function letterInfo(raw: unknown): LetterInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const l = raw as Record<string, unknown>
+  return {
+    kind: l.kind === "curious" ? "curious" : "number",
+    street: str(l.street, 160) || null,
+    sender: letterSender(l.from, l.mailbox),
+    line: str(l.line, 20) || null,
+  }
+}
 
 export async function POST(request: NextRequest) {
   if (!authorized(request)) return NextResponse.json({ error: "unauthorized" }, { status: 401 })
@@ -72,7 +93,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
   }
   const fullName = str(body.fullName, 120)
-  const email = str(body.email, 200).toLowerCase() || null
+  const rawEmail = str(body.email, 200).toLowerCase()
+  const email = rawEmail && EMAIL_RE.test(rawEmail) ? rawEmail : null
   const address = str(body.address, 300) || null
   const about = ABOUT_LABELS[str(body.about)] ? str(body.about) : "sell"
   const note = str(body.message, 1000)
@@ -82,8 +104,15 @@ export async function POST(request: NextRequest) {
   // letter's own QR code, so the lead is linked to that letter at insert
   // (auto_code) and the address matcher below leaves it alone.
   const mailRecordId = /^[0-9a-f-]{36}$/i.test(str(body.mailRecordId, 36)) ? str(body.mailRecordId, 36) : null
+  const letter = letterInfo(body.letter)
   if (!fullName) return NextResponse.json({ error: "fullName is required" }, { status: 400 })
-  if (!phone) return NextResponse.json({ error: `Invalid phone: ${str(body.phone, 40)}` }, { status: 400 })
+  // A phone, or (2026-12-04, letter page) an email alone: email-only leads
+  // are a card keyed by email (lib/leads clusterKey), on Follow Ups today.
+  if (!phone && !email) {
+    return NextResponse.json({ error: str(body.phone, 40) ? `Invalid phone: ${str(body.phone, 40)}` : "phone or email is required" }, { status: 400 })
+  }
+  // Who this is, for the lookups below: the phone, else the email.
+  const who = (q: any) => (phone ? q.eq("caller_phone", phone) : q.is("caller_phone", null).eq("email", email))
 
   const isSeller = about === "sell"
   const message = [`[Website form · ${ABOUT_LABELS[about]}]`, note].filter(Boolean).join(" ")
@@ -92,10 +121,9 @@ export async function POST(request: NextRequest) {
 
   // Double-submit guard: the same form from the same phone in the last 10
   // minutes is one lead, not two alerts.
-  const { data: dup } = await sb
+  const { data: dup } = await who(sb
     .from("leads")
-    .select("id")
-    .eq("caller_phone", phone)
+    .select("id"))
     .eq("lead_type", "form")
     .eq("message", message)
     .gte("created_at", new Date(now.getTime() - 10 * 60 * 1000).toISOString())
@@ -104,10 +132,9 @@ export async function POST(request: NextRequest) {
 
   // A returning contact keeps the card's lifecycle status (the form joins
   // their existing card — cards group by phone); a new one starts at New.
-  const { data: prior } = await sb
+  const { data: prior } = await who(sb
     .from("leads")
-    .select("status")
-    .eq("caller_phone", phone)
+    .select("status"))
     .not("twilio_number", "is", null)
     .order("created_at", { ascending: false })
     .limit(1)
@@ -131,7 +158,10 @@ export async function POST(request: NextRequest) {
       message,
       status,
       sms_consent: smsConsent,
-      website_ladder: isSeller ? "calling" : null,
+      // The call ladder needs a number; an email-only lead goes straight to
+      // Follow Ups for today instead (Ryan answers by email).
+      website_ladder: isSeller && phone ? "calling" : null,
+      ...(phone ? {} : { recommended_followup_date: pacificDate(now), followup_reason: "Website form — email only, reply by email" }),
       ...(mailRecordId ? { mail_record_id: mailRecordId, mail_match_method: "auto_code" } : {}),
     })
     .select(FORM_ROW_COLUMNS)
@@ -141,13 +171,19 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: insErr?.message || "insert failed" }, { status: 500 })
   }
   const form = inserted as unknown as FormRow
-  waitUntil(afterIntake({ form, fullName, email, address, about, note, smsConsent, phone, isSeller, returning, now }))
+  waitUntil(afterIntake({ form, fullName, email, address, about, note, smsConsent, phone, isSeller, returning, now, letter }))
   return NextResponse.json({ ok: true, leadId: form.id })
 }
 
 interface IntakeArgs {
   form: FormRow; fullName: string; email: string | null; address: string | null; about: string; note: string
-  smsConsent: boolean; phone: string; isSeller: boolean; returning: boolean; now: Date
+  smsConsent: boolean; phone: string | null; isSeller: boolean; returning: boolean; now: Date; letter: LetterInfo | null
+}
+
+// Alerts about this lead: by phone like always; an email-only lead by its card.
+function alertLead(text: string, a: Pick<IntakeArgs, "phone" | "email" | "form">): Promise<boolean> {
+  if (a.phone) return pingTelegram(text, a.phone)
+  return sendAlertAbout(text, { about: { kind: "lead", leadId: a.form.id, phone: null, email: a.email } })
 }
 
 // Anything unexpected after the row is saved must still reach Ryan.
@@ -157,15 +193,15 @@ async function afterIntake(a: IntakeArgs): Promise<void> {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     console.error("[website-form] intake follow-up threw:", msg)
-    const ok = await pingTelegram(`🌐 <b>New website lead</b> — ${esc(a.fullName)} · ${a.phone}\n⚠️ The rest of the intake failed (${esc(msg)}) — call them and check the card.`, a.phone)
+    const ok = await alertLead(`🌐 <b>New website lead</b> — ${esc(a.fullName)} · ${esc(a.phone ?? a.email ?? "")}\n⚠️ The rest of the intake failed (${esc(msg)}) — reach them and check the card.`, a)
     if (!ok) {
-      await sendTwilioSms({ to: FORWARD_TO, preferredFrom: WEBSITE_NUMBER, body: `WEBSITE LEAD (alert failed): ${a.fullName} ${a.phone}` }).catch(() => {})
+      await sendTwilioSms({ to: FORWARD_TO, preferredFrom: WEBSITE_NUMBER, body: `WEBSITE LEAD (alert failed): ${a.fullName} ${a.phone ?? a.email ?? ""}` }).catch(() => {})
     }
   }
 }
 
 async function runIntake(a: IntakeArgs): Promise<void> {
-  const { form, fullName, email, address, about, note, smsConsent, phone, isSeller, returning, now } = a
+  const { form, fullName, email, address, about, note, smsConsent, phone, isSeller, returning, now, letter } = a
   const sb = getLeadsClient()
 
   // Vendor pitch (lib/vendorPitch, 2026-11-06): a first-time sender selling
@@ -177,7 +213,7 @@ async function runIntake(a: IntakeArgs): Promise<void> {
       const { error } = await sb.from("leads").update({ ...vendorPitchColumns(pitch), website_ladder: null }).eq("id", form.id)
       if (error) console.error("[website-form] vendor-pitch close failed:", error.message)
       await sendTelegramAlert(
-        vendorPitchAlert({ where: "website form", who: `${esc(fullName)} · ${phone}`, pitch, message: note, esc }) +
+        vendorPitchAlert({ where: letter ? "letter page form" : "website form", who: `${esc(fullName)} · ${esc(phone ?? email ?? "")}`, pitch, message: note, esc }) +
           (error ? `\n⚠️ Couldn't close the card (${esc(error.message)}) — it may show in Leads.` : "")
       )
       return
@@ -221,8 +257,8 @@ async function runIntake(a: IntakeArgs): Promise<void> {
 
   const inHours = isBusinessHours(now)
 
-  let textLine = smsConsent ? "" : "🚫 No text consent — call only"
-  if (isSeller && smsConsent) {
+  let textLine = !phone ? "✉️ Email only — no phone given" : smsConsent ? "" : "🚫 No text consent — call only"
+  if (isSeller && smsConsent && phone) {
     const out = await sendAutoText(sb, { phone, body: firstText({ name: fullName, address, inHours }), source: "Website" })
     textLine = out.ok
       ? `💬 Texted: "${inHours ? "I'll call you in the next few minutes" : "I'll call you first thing tomorrow morning"}"`
@@ -231,12 +267,16 @@ async function runIntake(a: IntakeArgs): Promise<void> {
 
   let emailLine = ""
   if (email) {
-    const m = confirmationEmail({ name: fullName, address, inHours, isSeller })
-    const out = await sendAutoEmail(sb, { to: email, phone, name: fullName, address, subject: m.subject, body: m.body, source: "Website" })
-    emailLine = out.ok ? "✉️ Confirmation email sent" : `⚠️ Confirmation email failed — ${esc(out.error || "unknown")}`
+    // Letter page: the thank-you in Ryan's words from the letter version's
+    // own address and line (only when that address is on our domain).
+    const m = letter && letter.sender
+      ? letterThankYouEmail({ name: fullName, street: letter.street, kind: letter.kind, line: letter.line })
+      : confirmationEmail({ name: fullName, address, inHours, isSeller })
+    const out = await sendAutoEmail(sb, { to: email, phone, name: fullName, address, subject: m.subject, body: m.body, source: "Website", sender: letter?.sender ?? null })
+    emailLine = out.ok ? `✉️ Thank-you email sent${letter?.sender ? ` from ${esc(letter.sender.address)}` : ""}` : `⚠️ Thank-you email failed — ${esc(out.error || "unknown")}`
   }
 
-  if (isSeller) {
+  if (isSeller && phone) {
     try {
       await syncLadder(sb, form, now)
     } catch (e) {
@@ -244,24 +284,31 @@ async function runIntake(a: IntakeArgs): Promise<void> {
     }
   }
 
-  const header = `🌐 <b>New website lead</b> — ${esc(ABOUT_LABELS[about])}${returning ? " (already on your list)" : ""}`
+  const header = letter
+    ? `📝 <b>Letter page lead</b> — ${letter.kind === "curious" ? "curious what it's worth" : "wants a cash offer"}${returning ? " (already on your list)" : ""}`
+    : `🌐 <b>New website lead</b> — ${esc(ABOUT_LABELS[about])}${returning ? " (already on your list)" : ""}`
   const lines = [
     header,
-    `${esc(fullName)} · ${phone}`,
+    `${esc(fullName)} · ${esc(phone ?? "no phone")}`,
     address ? `📍 ${esc(address)}` : null,
     email ? `✉️ ${esc(email)}` : null,
-    note ? `💬 "${esc(note)}"` : null,
+    // The letter form's message is already one fact per line.
+    note ? (letter ? esc(note) : `💬 "${esc(note)}"`) : null,
     "",
     mailLine,
     textLine || null,
     emailLine || null,
-    isSeller
-      ? inHours
-        ? `📞 <b>${ladderReason(1)}</b> — call now`
-        : "🌙 After hours — they were told you'll call first thing tomorrow. I'll remind you at 8am."
-      : null,
+    !phone
+      ? "📧 On Follow Ups for today — answer by email"
+      : isSeller
+        ? inHours
+          ? `📞 <b>${ladderReason(1)}</b> — call now`
+          : letter
+            ? "🌙 After hours — on Follow Ups for the morning. I'll remind you at 8am."
+            : "🌙 After hours — they were told you'll call first thing tomorrow. I'll remind you at 8am."
+        : null,
   ].filter((l): l is string => l !== null)
-  const alerted = await pingTelegram(lines.join("\n"), phone)
+  const alerted = await alertLead(lines.join("\n"), a)
 
   // Telegram is the alert. If it fails, a text to Ryan's cell is the only
   // other channel that reaches him — never the office line (which drops it).
@@ -270,13 +317,13 @@ async function runIntake(a: IntakeArgs): Promise<void> {
       await sendTwilioSms({
         to: FORWARD_TO,
         preferredFrom: WEBSITE_NUMBER,
-        body: `WEBSITE LEAD (Telegram alert failed): ${fullName} ${phone}${address ? ` · ${address}` : ""}${note ? ` · "${note.slice(0, 160)}"` : ""}`,
+        body: `WEBSITE LEAD (Telegram alert failed): ${fullName} ${phone ?? email ?? ""}${address ? ` · ${address}` : ""}${note ? ` · "${note.slice(0, 160)}"` : ""}`,
       })
     } catch (e) {
       console.error("[website-form] fallback SMS failed:", e instanceof Error ? e.message : String(e))
     }
   }
-  if (isSeller && inHours && alerted) {
+  if (isSeller && phone && inHours && alerted) {
     const { error } = await sb.from("leads").update({ ladder_pings: { "1": now.toISOString() } }).eq("id", form.id)
     if (error) console.error("[website-form] ladder_pings write failed:", error.message)
   }
