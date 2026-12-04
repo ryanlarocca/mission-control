@@ -1,0 +1,28 @@
+{
+  "_comment": "Letter scan page (lrghomes.com/q/<code>) settings, keyed by the PARENT campaign id. A campaign without its own entry uses `default`. `lines` = the number printed on each letter version (call and text go to the same line). `text_body` fills {address} with the building's street address. The video is a stand-in until the real one is shot. Read by lib/scan.ts (briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md).",
+  "default": {
+    "lines": { "A": "+16504364279", "B": "+16506803671" },
+    "text_body": "Hi Ryan, I got your letter about {address}.",
+    "video": {
+      "id": "letter-jan27",
+      "src": "/assets/videos/got-a-letter-safe.mp4?v=2",
+      "src_small": null,
+      "poster": "/assets/images/got-a-letter-poster.jpg",
+      "label": "About 1 minute"
+    }
+  },
+  "campaigns": {
+    "e49dfeef-c98a-41fa-a855-6715c22c0973": {
+      "name": "MF January 2027",
+      "lines": { "A": "+16504364279", "B": "+16506803671" },
+      "text_body": "Hi Ryan, I got your letter about {address}.",
+      "video": {
+        "id": "letter-jan27",
+        "src": "/assets/videos/got-a-letter-safe.mp4?v=2",
+        "src_small": null,
+        "poster": "/assets/images/got-a-letter-poster.jpg",
+        "label": "About 1 minute"
+      }
+    }
+  }
+}
