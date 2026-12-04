@@ -620,11 +620,11 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
 export function heatLine(s: Omit<ScanSummary, "heat">, opts: { contacted?: boolean } = {}): string {
   if (s.events === 0) return "No activity yet"
   const parts: string[] = []
-  if (s.opted_out) parts.push("Asked to be taken off the list")
-  if (s.scans === 0) parts.push("Visited the website but never opened the letter page")
-  else if (s.scans === 1) parts.push("Scanned once")
-  else if (!s.days_between_scans) parts.push(`Scanned ${s.scans} times in one day`)
-  else parts.push(`Scanned ${s.scans} times over ${plural(s.days_between_scans, "day")}`)
+  if (s.opted_out) parts.push("asked to be taken off the list")
+  if (s.scans === 0) parts.push("visited the website but never opened the letter page")
+  else if (s.scans === 1) parts.push("scanned once")
+  else if (!s.days_between_scans) parts.push(`scanned ${s.scans} times in one day`)
+  else parts.push(`scanned ${s.scans} times over ${plural(s.days_between_scans, "day")}`)
   if (s.devices.length > 1) parts.push(`on ${s.devices.length} devices`)
   if (s.video.completed) parts.push(s.video.replays > 0 ? "watched the whole video more than once" : "watched the whole video")
   else if (s.video.furthest_pct > 0) parts.push(`watched ${s.video.furthest_pct}% of the video`)
@@ -639,5 +639,5 @@ export function heatLine(s: Omit<ScanSummary, "heat">, opts: { contacted?: boole
   if (opts.contacted === true) parts.push("is already a card (called, texted or sent the form)")
   else if (tapped) parts.push(s.taps.call && s.taps.text ? "tapped Call and Text" : s.taps.call ? "tapped Call" : "tapped Text")
   else if (!s.opted_out && !s.form_submitted) parts.push(opts.contacted === false ? "never called" : "never tapped Call or Text")
-  return parts.join(", ")
+  return cap(parts.join(", "))
 }
