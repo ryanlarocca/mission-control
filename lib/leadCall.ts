@@ -269,7 +269,10 @@ export async function startLeadCall(body: { phone?: unknown; source?: string | n
   // went through; a missed reset just re-surfaces on the next engine pass.
   try {
     const sb = getLeadsClient()
-    await registerManualTouch(sb, { id: leadId, caller_phone: leadPhone, email: null })
+    // keepQueuedDrafts: the call may ring out, and then the drafted text is
+    // exactly what Ryan sends next. A connected call skips the draft from
+    // the status callback (app/api/leads/call/status).
+    await registerManualTouch(sb, { id: leadId, caller_phone: leadPhone, email: null }, { keepQueuedDrafts: true })
   } catch (e) {
     console.error("[leads/call] manual-touch cadence reset threw:", e)
   }

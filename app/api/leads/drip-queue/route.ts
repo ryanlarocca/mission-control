@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getLeadsClient, registerManualTouch } from "@/lib/leads"
+import { getLeadsClient, makesDraftStale, registerManualTouch } from "@/lib/leads"
 import { contactPhone } from "@/lib/anonymous"
 
 // Drip queue: read pending/approved/skipped touches for the Mission
@@ -165,16 +165,14 @@ export async function PATCH(request: NextRequest) {
       if (contactPhone(leadRow?.caller_phone) || leadRow?.email) {
         let q = sb
           .from("leads")
-          .select("id, lead_type, created_at")
+          .select("id, lead_type, created_at, call_conversation")
           .gt("created_at", queueRow.created_at)
-          .limit(1)
+          .limit(20)
         if (contactPhone(leadRow!.caller_phone)) q = q.eq("caller_phone", leadRow!.caller_phone!)
         else q = q.eq("email", leadRow!.email!)
 
         const { data: newer } = await q
-        const stale = (newer || []).some(
-          (r) => r.lead_type && !r.lead_type.startsWith("drip_")
-        )
+        const stale = (newer || []).some(makesDraftStale)
         if (stale) {
           await sb
             .from("drip_queue")

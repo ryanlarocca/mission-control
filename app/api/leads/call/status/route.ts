@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { waitUntil } from "@vercel/functions"
-import { getLeadsClient, parseTwilioBody } from "@/lib/leads"
+import { getLeadsClient, parseTwilioBody, skipQueuedDraftsForCluster } from "@/lib/leads"
 import { CONVERSATION_MIN_SEC, afterLadderCall } from "@/lib/websiteLead"
 
 // <Dial action> callback for outbound calls placed from /api/leads/call.
@@ -94,6 +94,12 @@ export async function POST(request: NextRequest) {
         if (error) console.error("[call/status] call_conversation write failed:", error.message)
         if (row?.caller_phone && conversation === false) {
           await afterLadderCall(sb, row.caller_phone, false, status !== "failed")
+        }
+        // They picked up and talked: a text drafted before the call is now
+        // out of date. (A missed call keeps it — lib/leadCall.ts.)
+        if (row?.caller_phone && status === "completed" && talkSec >= CONVERSATION_MIN_SEC) {
+          const n = await skipQueuedDraftsForCluster(sb, row.caller_phone, "superseded_by_call")
+          if (n > 0) console.log(`[call/status] lead ${leadId}: connected call skipped ${n} drafted drip(s)`)
         }
       } catch (e) {
         console.error("[call/status] ladder follow-up threw:", e)

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { PLACEHOLDER_RE } from "@/lib/reply-client"
 import { sidecarHeaders } from "@/lib/sidecar"
-import { getLeadsClient } from "@/lib/leads"
+import { getLeadsClient, makesDraftStale } from "@/lib/leads"
 import { contactPhone } from "@/lib/anonymous"
 
 // Immediate-send for a pending, approved, or failed drip_queue row. Flips
@@ -66,11 +66,11 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
           .eq("id", row.lead_id)
           .maybeSingle()
         if (contactPhone(lead?.caller_phone) || lead?.email) {
-          let q = sb.from("leads").select("id, lead_type").gt("created_at", row.created_at).limit(5)
+          let q = sb.from("leads").select("id, lead_type, call_conversation").gt("created_at", row.created_at).limit(20)
           if (contactPhone(lead!.caller_phone)) q = q.eq("caller_phone", lead!.caller_phone!)
           else q = q.eq("email", lead!.email!)
           const { data: newer } = await q
-          const stale = (newer || []).some(r => r.lead_type && !(r.lead_type as string).startsWith("drip_"))
+          const stale = (newer || []).some(makesDraftStale)
           if (stale) {
             // 409 + `stale: true` so the client can show the Regenerate /
             // Send anyway / Skip prompt instead of just dropping the row.

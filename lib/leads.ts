@@ -1172,6 +1172,35 @@ export async function haltOutreachForCluster(
   return { skippedDrips, clearedFollowups }
 }
 
+// Does this leads row make a drafted drip out of date? Any non-drip event
+// does — except Ryan's own call that never connected (call_conversation =
+// false, stamped by /api/leads/call/status): "rang out" is no news, and the
+// draft usually says "I tried calling you" anyway (Ranjeet Lal, 2026-12-04).
+export function makesDraftStale(r: { lead_type?: string | null; call_conversation?: boolean | null }): boolean {
+  if (!r.lead_type || r.lead_type.startsWith("drip_")) return false
+  if (r.call_conversation === false) return false
+  return true
+}
+
+// A placed call that became a real conversation (status callback, 2026-12-04):
+// the drafted text it was standing next to is now out of date — skip it.
+// Calls that ring out leave the draft alone (see registerManualTouch's
+// keepQueuedDrafts) so Ryan can send it.
+export async function skipQueuedDraftsForCluster(sb: SupabaseClient, callerPhone: string, reason: string): Promise<number> {
+  if (!contactPhone(callerPhone)) return 0
+  const { data: siblings } = await sb.from("leads").select("id").eq("caller_phone", callerPhone)
+  const ids = (siblings ?? []).map((r) => r.id as string)
+  if (ids.length === 0) return 0
+  const { data: killed, error } = await sb
+    .from("drip_queue")
+    .update({ status: "skipped", error: reason })
+    .in("lead_id", ids)
+    .in("status", ["pending", "approved"])
+    .select("id")
+  if (error) console.warn(`[manual-touch] call-connected draft sweep failed:`, error.message)
+  return (killed ?? []).length
+}
+
 // A manual outreach — a completed follow-up call, a hand-sent email or text —
 // counts as a drip touch. The drip campaign is a fixed sequence of touches on
 // a cadence; when Ryan reaches out himself, that manual outreach stands in for
@@ -1197,9 +1226,18 @@ export async function haltOutreachForCluster(
 // to live only in the Follow Ups compose popup, so a send from the Leads tab
 // reset the drip but left an overdue reminder pinning the contact to the top
 // of the worklist. Owning both touches here is the durable fix.
+//
+// `keepQueuedDrafts` (placing a call, 2026-12-04): restart the clock and
+// consume the reminder, but leave a drafted text in place. A call that rings
+// out is exactly when Ryan wants to send the "tried calling you" text — the
+// old sweep cancelled it the moment he tapped Call (Ranjeet Lal, 12-04: Send
+// then failed with "cannot send row with status=skipped"). A call that turns
+// into a real conversation sweeps the draft from the status callback instead
+// (skipQueuedDraftsForCluster).
 export async function registerManualTouch(
   sb: SupabaseClient,
   lead: { id: string; caller_phone: string | null; email: string | null },
+  opts: { keepQueuedDrafts?: boolean } = {},
 ): Promise<{ clockReset: number; advanced: number; skippedDrips: number; followupsConsumed: number }> {
   // Resolve the cluster — same phone OR same email — so the reset lands on
   // whichever sibling row actually carries the drip campaign.
@@ -1228,7 +1266,7 @@ export async function registerManualTouch(
   if (lqErr) console.warn(`[manual-touch] drip_queue lookup failed:`, lqErr.message)
   const queuedLeadIds = new Set((liveQueue ?? []).map((r) => r.lead_id as string))
   let skippedDrips = 0
-  if ((liveQueue ?? []).length > 0) {
+  if ((liveQueue ?? []).length > 0 && !opts.keepQueuedDrafts) {
     const { data: killed, error: dqErr } = await sb
       .from("drip_queue")
       .update({ status: "skipped", error: "superseded_by_manual_touch" })

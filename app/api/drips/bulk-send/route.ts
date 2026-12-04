@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { PLACEHOLDER_RE } from "@/lib/reply-client"
 import { sidecarHeaders } from "@/lib/sidecar"
-import { getLeadsClient } from "@/lib/leads"
+import { getLeadsClient, makesDraftStale } from "@/lib/leads"
 import { contactPhone } from "@/lib/anonymous"
 
 // Bulk send a list of drip_queue ids: flip each pending row to approved
@@ -54,11 +54,11 @@ export async function POST(request: NextRequest) {
 
     const lead = leadById.get(qr.lead_id as string)
     if (contactPhone(lead?.caller_phone) || lead?.email) {
-      let q = sb.from("leads").select("id, lead_type").gt("created_at", qr.created_at as string).limit(5)
+      let q = sb.from("leads").select("id, lead_type, call_conversation").gt("created_at", qr.created_at as string).limit(20)
       if (contactPhone(lead!.caller_phone)) q = q.eq("caller_phone", lead!.caller_phone!)
       else q = q.eq("email", lead!.email!)
       const { data: newer } = await q
-      const stale = (newer || []).some(r => r.lead_type && !(r.lead_type as string).startsWith("drip_"))
+      const stale = (newer || []).some(makesDraftStale)
       if (stale) {
         await sb.from("drip_queue").update({ status: "skipped", error: "stale_after_human_reply" }).eq("id", id).eq("status", "pending")
         skipped.push(id)
