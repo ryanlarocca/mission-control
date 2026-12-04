@@ -19,7 +19,10 @@ import { timingSafeEqual } from "node:crypto"
 import {
   SCAN_RECORD_COLUMNS,
   buildPagePayload,
+  buildingLine,
   campaignStarted,
+  letterVersion,
+  scanTimeline,
   isTestScan,
   normalizeScanCode,
   parseScanBatch,
@@ -34,6 +37,7 @@ import {
   type ScanEventRow,
   type ScanPagePayload,
   type ScanRecord,
+  type ScanSummary,
 } from "./scan"
 
 export interface ScanCampaign { id: string; parent_campaign_id: string | null; first_drop_date: string | null; name?: string | null }
@@ -391,5 +395,90 @@ export function streetViewLookup(key: string | undefined = process.env.GOOGLE_MA
       const j = (await res.json().catch(() => null)) as { status?: string } | null
       return j?.status === "OK" ? "ok" : "none"
     },
+  }
+}
+
+// ── Read side: the card section and the scans page ────────────────────────
+
+export interface ScanRecordView {
+  record_id: string
+  building: string
+  printed_name: string | null
+  version: string | null
+  /** A card is linked to this letter. */
+  has_card: boolean
+  real: ScanSummary
+  /** Real + test events together (shown only with "Show test scans" on). */
+  all: ScanSummary
+  has_test: boolean
+}
+
+function viewFor(record: ScanRecord, events: ScanEventRow[], hasCard: boolean): ScanRecordView {
+  const real = events.filter(e => !e.is_test)
+  const contacted = hasCard ? true : undefined
+  return {
+    record_id: record.id,
+    building: buildingLine(record),
+    printed_name: record.printed_name ?? null,
+    version: letterVersion(record),
+    has_card: hasCard,
+    real: summarizeScans(real, { contacted }),
+    all: summarizeScans(events, { contacted }),
+    has_test: real.length !== events.length,
+  }
+}
+
+/** GET /api/scan/summary — one letter: its summaries and the plain-words timeline (newest first). */
+export async function scanSummaryFor(sb: SupabaseClient, recordId: string, now: Date = new Date()) {
+  const store = supabaseScanStore(sb)
+  const { data: rec } = await sb.from("mail_records").select(SCAN_RECORD_COLUMNS).eq("id", recordId).maybeSingle()
+  const record = rec as unknown as ScanRecord | null
+  if (!record) return null
+  const [events, lead, campaign] = await Promise.all([store.events(record.id), store.linkedLead(record.id), store.campaign(record.campaign_id)])
+  return {
+    ok: true as const,
+    started: scanStarted(campaign, now),
+    ...viewFor(record, events, !!lead),
+    timeline: scanTimeline(events),
+  }
+}
+
+/** GET /api/scan/list — every letter of a campaign family with scan events, newest activity first. */
+export async function campaignScanList(sb: SupabaseClient, campaignId: string, now: Date = new Date()) {
+  const { data: camp } = await sb.from("campaigns").select("id, parent_campaign_id, first_drop_date, name").eq("id", campaignId).maybeSingle()
+  const picked = camp as ScanCampaign | null
+  if (!picked) return null
+  const parentId = picked.parent_campaign_id ?? picked.id
+  const { data: fam } = await sb.from("campaigns").select("id, parent_campaign_id, first_drop_date, name").or(`id.eq.${parentId},parent_campaign_id.eq.${parentId}`)
+  const family = (fam ?? []) as ScanCampaign[]
+  const parent = family.find(c => c.id === parentId) ?? picked
+  const events = await scanEventsFor(sb, { campaignIds: family.map(c => c.id) })
+  const byRecord = new Map<string, ScanEventRow[]>()
+  for (const e of events) {
+    const list = byRecord.get(e.mail_record_id)
+    if (list) list.push(e)
+    else byRecord.set(e.mail_record_id, [e])
+  }
+  const ids = Array.from(byRecord.keys())
+  const records = new Map<string, ScanRecord>()
+  const carded = new Set<string>()
+  for (let i = 0; i < ids.length; i += 200) {
+    const chunk = ids.slice(i, i + 200)
+    const [{ data: recs, error }, { data: leads }] = await Promise.all([
+      sb.from("mail_records").select(SCAN_RECORD_COLUMNS).in("id", chunk),
+      sb.from("leads").select("mail_record_id").in("mail_record_id", chunk),
+    ])
+    if (error) throw new Error(`mail_records read failed: ${error.message}`)
+    for (const r of (recs ?? []) as unknown as ScanRecord[]) records.set(r.id, r)
+    for (const l of leads ?? []) if (l.mail_record_id) carded.add(l.mail_record_id as string)
+  }
+  const rows = ids
+    .filter(id => records.has(id))
+    .map(id => viewFor(records.get(id) as ScanRecord, byRecord.get(id) ?? [], carded.has(id)))
+    .sort((a, b) => (b.all.last_activity ?? "").localeCompare(a.all.last_activity ?? ""))
+  return {
+    ok: true as const,
+    campaign: { id: parent.id, name: parent.name ?? null, first_drop_date: parent.first_drop_date, started: scanStarted(parent, now) },
+    rows,
   }
 }
