@@ -16,8 +16,8 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { isAnonymousCaller } from "./anonymous"
 import { isSuppressed, normalizeSuppressionEmail, normalizeSuppressionPhone, type SuppressionChannel } from "./suppression"
 import {
-  autoLinkMailRecord, linkMailRecordToCluster, mailSearchCampaignId, normStreet, normText, parseFreeAddress, releaseHeldMailMatch,
-  MAIL_RECORD_LITE_COLUMNS, type HeldMailMatch, type CampaignScopeLite, type MailRecordLite,
+  autoLinkMailRecord, linkMailRecordToCluster, mailSearchCampaignId, normStreet, normSurname, normText, ownerNameTokens, parseFreeAddress, releaseHeldMailMatch,
+  startedLists, MAIL_RECORD_LITE_COLUMNS, type HeldMailMatch, type CampaignScopeLite, type MailRecordLite, type StartedList,
 } from "./mailMatch"
 
 // Same list as scripts/drip-engine.js HARD_STOP_PATTERNS — keep in step.
@@ -450,6 +450,34 @@ async function campaignScope(sb: SupabaseClient, campaignId: string | null): Pro
   return mailSearchCampaignId((data as CampaignScopeLite | null) ?? null, campaignId)
 }
 
+/**
+ * The loose opt-out match on the right list(s) (2026-12-03). The contact's own
+ * letter list when it has started — as before. Otherwise (website number,
+ * callback line, a campaign with no list such as MFM before January, or a
+ * list that hasn't started) each STARTED list, newest first; a hit on a list
+ * that isn't their letter's must also carry their surname, because a
+ * house-number-and-first-letter guess on a list they never got a letter from
+ * would block the wrong owner's mail. A list that hasn't started is never read.
+ */
+export async function fuzzyOptOutAcrossLists(
+  sb: SupabaseClient,
+  scope: string | null,
+  heard: string | null,
+  name: string | null,
+  lists?: StartedList[]
+): Promise<MailRecordLite | null> {
+  if (!heard) return null
+  const started = lists ?? (await startedLists(sb))
+  if (scope && started.some(l => l.id === scope)) return fuzzyMailRecordForOptOut(sb, scope, heard)
+  const surname = normSurname(name)
+  if (!surname || surname.length < 3) return null
+  for (const l of started) {
+    const hit = await fuzzyMailRecordForOptOut(sb, l.id, heard)
+    if (hit && ownerNameTokens(hit.owner_name).includes(surname)) return hit
+  }
+  return null
+}
+
 /** An opt-out still counts as a response to the letter (a removal) — credit it like any contact. */
 async function creditQuietly(sb: SupabaseClient, leadId: string): Promise<void> {
   try {
@@ -480,7 +508,7 @@ export async function matchOptOutAddress(
     lead.mail_record_id = (again?.mail_record_id as string | null) ?? null
   }
   if (!lead.mail_record_id) {
-    const fuzzy = await fuzzyMailRecordForOptOut(sb, await campaignScope(sb, lead.campaign_id), heard ?? lead.property_address)
+    const fuzzy = await fuzzyOptOutAcrossLists(sb, await campaignScope(sb, lead.campaign_id), heard ?? lead.property_address, lead.name)
     if (fuzzy) {
       await linkMailRecordToCluster(sb, lead, fuzzy.id, "auto_address", null, fuzzy.prior_pieces ?? null)
       lead.mail_record_id = fuzzy.id
@@ -646,10 +674,14 @@ export async function correctOptOutAddress(sb: SupabaseClient, leadId: string, t
   if (!lead) return null
   const heard = extractStreetAddress(text)
   if (!heard) return null
-  const scope = await campaignScope(sb, lead.campaign_id)
+  const own = await campaignScope(sb, lead.campaign_id)
+  // Started lists only (2026-12-03): their own letter's list when it has
+  // started, else every started list (exact), never one that hasn't.
+  const lists = await startedLists(sb)
+  const scope = own && lists.some(l => l.id === own) ? own : null
   const { suggestMailRecord } = await import("./mailMatch")
-  const exact = await suggestMailRecord(sb, { campaignId: scope, propertyAddress: heard, name: null })
-  const rec = exact.record ?? (await fuzzyMailRecordForOptOut(sb, scope, heard))
+  const exact = await suggestMailRecord(sb, { campaignId: scope, propertyAddress: heard, name: null, lists: scope ? undefined : lists })
+  const rec = exact.record ?? (await fuzzyOptOutAcrossLists(sb, scope, heard, lead.name, lists))
   if (!rec || rec.id === lead.mail_record_id) return null
   await linkMailRecordToCluster(sb, lead, rec.id, "auto_address", null, rec.prior_pieces ?? null)
   await creditQuietly(sb, lead.id)
