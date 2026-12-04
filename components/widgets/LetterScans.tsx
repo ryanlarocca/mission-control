@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { fmtDay, type ScanSummary, type TimelineItem } from "@/lib/scan"
+import { fmtDay, fmtWhen, type ScanSummary, type TimelineItem } from "@/lib/scan"
 
 // Letter scans (MF January 2027 QR letters — briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md):
 // what someone did on the page their letter's QR code opens. Filled
@@ -68,17 +68,44 @@ export function LetterScansSection({ mailRecordId }: { mailRecordId: string | nu
       .catch(() => {})
     return () => { cancelled = true }
   }, [mailRecordId])
+  const [open, setOpen] = useState(false)
   if (!data || data.all.events === 0) return null
   const s = data.real.events ? data.real : data.all
+  // Its own block, filled from scan_events only — never copied into the
+  // card's notes or any other free-text field. Collapsed: heat line + last seen.
   return (
-    <div className="rounded border border-sky-900/50 bg-sky-950/10 px-2.5 py-2 text-xs space-y-1.5">
-      <div className="flex flex-wrap items-center gap-x-2 text-zinc-400">
-        <span className="text-zinc-300 font-medium">📱 Letter QR code</span>
-        {data.version && <span>· letter {data.version}</span>}
-        {s.first_scan && <span>· first scan {fmtDay(s.first_scan)}</span>}
-      </div>
-      <div className="text-sm text-zinc-100">{heatFor(data, false)}</div>
-      <ScanTimelineList items={data.timeline} limit={8} />
+    <div className="rounded border border-sky-900/50 bg-sky-950/10 text-xs">
+      <button type="button" onClick={() => setOpen(v => !v)} aria-expanded={open} className="w-full text-left px-2.5 py-2 space-y-1 touch-manipulation">
+        <div className="flex flex-wrap items-center gap-x-2 text-zinc-400">
+          <span className="text-zinc-300 font-medium">📱 Letter QR code</span>
+          {data.version && <span>· letter {data.version}</span>}
+          {s.last_activity && <span>· last seen {fmtWhen(s.last_activity)}</span>}
+          <span className="ml-auto text-zinc-500">{open ? "Hide ▴" : "What they did ▾"}</span>
+        </div>
+        <div className="text-sm text-zinc-100">{heatFor(data, false)}</div>
+      </button>
+      {open && (
+        <div className="border-t border-sky-900/40 px-2.5 py-2 space-y-1.5">
+          {s.first_scan && <div className="text-zinc-500">First scan {fmtDay(s.first_scan)}</div>}
+          <ScanDetails s={s} />
+          <ScanTimelineList items={data.timeline} limit={12} />
+        </div>
+      )}
     </div>
+  )
+}
+
+/** Sound, page parts and cold feet in plain words — only the lines that have something to say. */
+export function ScanDetails({ s }: { s: ScanSummary }) {
+  const lines = [
+    s.sound_words ? `Video sound: ${s.sound_words}` : null,
+    s.sections_words ? `Stopped on: ${s.sections_words}` : null,
+    s.cold_feet ? `Tapped Call ${s.cold_feet === 1 ? "once" : `${s.cold_feet} times`} with no call coming in` : null,
+  ].filter((l): l is string => !!l)
+  if (!lines.length) return null
+  return (
+    <ul className="text-zinc-300 space-y-0.5">
+      {lines.map(l => <li key={l}>{l}</li>)}
+    </ul>
   )
 }

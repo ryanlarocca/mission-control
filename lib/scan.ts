@@ -208,17 +208,51 @@ export function letterVersion(r: Pick<ScanRecord, "piece" | "arm">): string | nu
 }
 
 export interface ScanVideo { id: string; src: string; src_small: string | null; poster: string | null; label: string | null }
-export interface ScanPageSettings { lines: Record<string, string>; text_body: string; video: ScanVideo }
+export interface ScanPageSettings {
+  lines: Record<string, string>
+  text_body: string
+  video: ScanVideo
+  /** Off switch for every Telegram alert of this campaign (side effects still happen). */
+  alerts: boolean
+  /** The alert kinds that are sent; null = all of them (SCAN_ALERT_KINDS). */
+  alert_events: string[] | null
+}
+
+type ScanPageConfigEntry = Partial<ScanPageSettings> & { name?: string }
 
 /** The page settings for a parent campaign (config/scan-page.json), else the default entry. */
-export function scanPageSettings(parentCampaignId: string | null | undefined): ScanPageSettings {
-  const cfg = scanPageConfig as unknown as { default: ScanPageSettings; campaigns: Record<string, Partial<ScanPageSettings>> }
-  const own = parentCampaignId ? cfg.campaigns[parentCampaignId] : undefined
-  return {
-    lines: own?.lines ?? cfg.default.lines,
-    text_body: own?.text_body ?? cfg.default.text_body,
-    video: own?.video ?? cfg.default.video,
+export function scanPageSettings(
+  parentCampaignId: string | null | undefined,
+  config: { default: ScanPageConfigEntry; campaigns: Record<string, ScanPageConfigEntry> } = scanPageConfig as unknown as {
+    default: ScanPageConfigEntry
+    campaigns: Record<string, ScanPageConfigEntry>
   }
+): ScanPageSettings {
+  const own = parentCampaignId ? config.campaigns[parentCampaignId] : undefined
+  const pick = <K extends keyof ScanPageSettings>(k: K): ScanPageSettings[K] | undefined =>
+    (own && own[k] !== undefined ? own[k] : config.default[k]) as ScanPageSettings[K] | undefined
+  const events = pick("alert_events")
+  return {
+    lines: pick("lines") ?? {},
+    text_body: pick("text_body") ?? "",
+    video: pick("video") as ScanVideo,
+    alerts: pick("alerts") !== false,
+    alert_events: Array.isArray(events) ? events.map(String) : null,
+  }
+}
+
+/** Is this alert kind switched on for the campaign? */
+export function scanAlertEnabled(settings: Pick<ScanPageSettings, "alerts" | "alert_events">, kind: ScanAlertKind): boolean {
+  if (!settings.alerts) return false
+  return !settings.alert_events || settings.alert_events.includes(kind)
+}
+
+/** The line a Call tap dials: the tap's own number when it sent one, else the campaign's line for this letter version. */
+export function tappedLine(detail: Record<string, unknown> | null | undefined, settings: Pick<ScanPageSettings, "lines">, version: string | null): string | null {
+  const raw = typeof detail?.number === "string" ? detail.number.replace(/\D/g, "") : ""
+  if (raw.length === 10) return `+1${raw}`
+  if (raw.length === 11 && raw.startsWith("1")) return `+${raw}`
+  return (version && settings.lines[version]) || settings.lines.B || Object.values(settings.lines)[0] || null
 }
 
 /** Parent campaign ids that have a scan page of their own (the Campaign Performance link). */
@@ -284,22 +318,30 @@ export function buildPagePayload(args: {
 
 // ── Side effects: what deserves an alert ──────────────────────────────────
 
-export type ScanAlertKind =
-  | "first_scan"
-  | "video_complete"
-  | "tap_option"
-  | "checkback"
-  | "form_submit"
-  | "optout"
-  | "new_device"
+/** Alert kinds — also the names used in config/scan-page.json `alert_events`. */
+export const SCAN_ALERT_KINDS = [
+  "scan",
+  "video_complete",
+  "tap_option",
+  "checkback",
+  "form_submit",
+  "optout",
+  "tap_call",
+  "tap_text",
+  "cold_feet",
+  "second_device",
+] as const
+export type ScanAlertKind = (typeof SCAN_ALERT_KINDS)[number]
 
-const ALERT_EVENTS: ReadonlySet<string> = new Set(["video_complete", "tap_option", "checkback", "form_submit", "optout"])
+const EVENT_KINDS: ReadonlySet<string> = new Set(SCAN_ALERT_KINDS.filter(k => k !== "second_device"))
 
 /**
  * The side effects a batch asks for, before the once-per-day claim. Each
  * kind at most once per batch, with the first event that triggered it.
  * `priorVisitors` = the other visitor ids already seen on this code (same
- * test / real class), read BEFORE this batch was stored.
+ * test / real class), read BEFORE this batch was stored. cold_feet is
+ * never sent by the browser: only the sweep writes it (a posted one is
+ * stored, never alerted).
  */
 export function plannedScanEffects(
   batch: Pick<ScanBatch, "visitor_id" | "events">,
@@ -308,24 +350,31 @@ export function plannedScanEffects(
   const out: { kind: ScanAlertKind; event: IncomingEvent | null }[] = []
   const seen = new Set<string>()
   for (const e of batch.events) {
-    const kind: ScanAlertKind | null = e.event === "scan" ? "first_scan" : ALERT_EVENTS.has(e.event) ? (e.event as ScanAlertKind) : null
-    if (!kind || seen.has(kind)) continue
-    seen.add(kind)
-    out.push({ kind, event: e })
+    if (e.event === "cold_feet" || !EVENT_KINDS.has(e.event) || seen.has(e.event)) continue
+    seen.add(e.event)
+    out.push({ kind: e.event as ScanAlertKind, event: e })
   }
   const others = priorVisitors.filter(v => v !== batch.visitor_id)
-  if (others.length > 0 && !priorVisitors.includes(batch.visitor_id)) out.push({ kind: "new_device", event: null })
+  if (others.length > 0 && !priorVisitors.includes(batch.visitor_id)) out.push({ kind: "second_device", event: null })
   return out
 }
 
 /**
- * The claim key that makes a side effect happen once: the first scan once
- * ever, everything else once per Pacific day. Test and real are separate,
- * so the real first scan still alerts after the test ones.
+ * The claim key that makes a side effect happen at most once per record per
+ * kind per Pacific day. Test and real are separate, so the real first scan
+ * still alerts after the test ones.
  */
 export function scanClaimKey(kind: ScanAlertKind, test: boolean, at: Date): string {
-  const prefix = test ? "test:" : ""
-  return kind === "first_scan" ? `${prefix}first_scan` : `${prefix}${kind}:${pacificDay(at)}`
+  return `${test ? "test:" : ""}${kind}:${pacificDay(at)}`
+}
+
+/** "visit 3, 9 days after the first" — scan days so far (including today) and days since the first. */
+export function scanVisit(events: readonly Pick<ScanEventRow, "event" | "created_at">[], now: Date): { visit: number; daysAfterFirst: number } {
+  const days = new Set(events.filter(e => e.event === "scan").map(e => pacificDay(new Date(e.created_at))))
+  days.add(pacificDay(now))
+  const sorted = Array.from(days).sort()
+  const dayNum = (d: string) => Math.round(new Date(`${d}T00:00:00Z`).getTime() / DAY_MS)
+  return { visit: sorted.length, daysAfterFirst: dayNum(pacificDay(now)) - dayNum(sorted[0]) }
 }
 
 export function escHtml(s: string): string {
@@ -350,6 +399,8 @@ export function scanAlertText(args: {
   device: ScanDevice
   place: string | null
   deviceCount?: number
+  /** kind "scan": which visit this is (scanVisit). */
+  visit?: { visit: number; daysAfterFirst: number }
   heat?: string | null
   /** Extra lines (do-not-contact result, lead result). */
   extra?: string[]
@@ -358,14 +409,21 @@ export function scanAlertText(args: {
 }): string {
   const { kind, record, event } = args
   const d = event?.detail ?? {}
+  const v = args.visit
+  const tapAt = typeof d.tap_ts === "string" || typeof d.tap_ts === "number" ? new Date(d.tap_ts) : null
   const what: Record<ScanAlertKind, string> = {
-    first_scan: "📱 <b>Letter scanned</b> — first scan",
+    scan: !v || v.visit <= 1
+      ? "📱 <b>Letter scanned</b> — first scan"
+      : `📱 <b>Letter scanned</b> — back again: visit ${v.visit}, ${plural(v.daysAfterFirst, "day")} after the first`,
+    tap_call: "📞 <b>Letter page</b> — tapped Call",
+    tap_text: "💬 <b>Letter page</b> — tapped Text",
+    cold_feet: `📵 <b>Letter page</b> — tapped Call${tapAt && !Number.isNaN(tapAt.getTime()) ? ` at ${escHtml(fmtWhen(tapAt))}` : ""}, no call came in`,
     video_complete: "▶️ <b>Letter page</b> — watched the whole video",
     tap_option: `👆 <b>Letter page</b> — ${OPTION_WORDS[String(d.option)] ?? `tapped "${escHtml(String(d.option ?? "an answer"))}"`}`,
     checkback: `📅 <b>Letter page</b> — check back in ${CHECKBACK_WORDS[String(d.when)] ?? escHtml(String(d.when ?? "later"))}`,
     form_submit: "📝 <b>Letter page</b> — sent the form",
     optout: "🚫 <b>Letter page</b> — asked to be taken off the list",
-    new_device: `📱 <b>Letter page</b> — opened on another device${args.deviceCount ? ` (${args.deviceCount} devices now)` : ""}`,
+    second_device: `📱 <b>Letter page</b> — opened on another device${args.deviceCount ? ` (${args.deviceCount} devices now)` : ""}`,
   }
   const who = record.printed_name || record.owner_name || "(no name on the letter)"
   const version = letterVersion(record)
@@ -461,8 +519,12 @@ export function describeScanEvent(e: Pick<ScanEventRow, "event" | "path" | "deta
       const label = typeof d.text === "string" && d.text.trim() ? `"${d.text.trim().slice(0, 80)}"` : typeof d.href === "string" ? d.href.slice(0, 120) : "a link"
       return `Tapped the link ${label}`
     }
+    case "video_sound": return d.on === true ? "Turned the video's sound on" : d.on === false ? "Muted the video" : null
+    case "cold_feet": return "Tapped Call, but no call came in within 10 minutes"
     case "time_on_page":
     case "scroll_depth":
+    case "section_view":
+    case "section_time":
       return null
     default:
       return `Did something on the page (${e.event})`
@@ -508,12 +570,49 @@ export interface ScanSummary {
   /** Pages after the letter page, in order, with seconds on each when known. */
   pages_after_letter: ScanPageVisit[]
   links: { href: string | null; text: string | null; at: string }[]
+  /** Video sound: on the whole time, muted the whole time, turned on / off partway, or null (unknown). */
+  sound: ScanSound | null
+  /** sound in plain words ("sound on"), null when unknown. */
+  sound_words: string | null
+  /** Parts of the letter page they stopped on, longest first (seconds null = seen, time unknown). */
+  sections: { id: string; label: string; seconds: number | null }[]
+  /** "Reviews 14 s, How it works 9 s", or null. */
+  sections_words: string | null
+  /** Call taps with no call on the line within 10 minutes (written by the sweep). */
+  cold_feet: number
   total_seconds: number
   location: string | null
   heat: string
 }
 
 const DAY_MS = 24 * 3600_000
+
+export type ScanSound = "on" | "muted" | "turned_on" | "turned_off"
+const SOUND_WORDS: Record<ScanSound, string> = {
+  on: "sound on",
+  muted: "muted the whole time",
+  turned_on: "turned the sound on partway",
+  turned_off: "turned the sound off partway",
+}
+
+export const SECTION_LABELS: Record<string, string> = {
+  top: "Top",
+  video: "Video",
+  contact: "Call / text buttons",
+  how: "How it works",
+  options: "Options",
+  reviews: "Reviews",
+  nearby: "Nearby",
+  optout: "Opt-out",
+}
+
+/** From the video_sound events in order. */
+export function soundFrom(values: readonly boolean[]): ScanSound | null {
+  if (!values.length) return null
+  if (values.every(v => v)) return "on"
+  if (values.every(v => !v)) return "muted"
+  return values[0] ? "turned_off" : "turned_on"
+}
 
 function pacificDayNumber(iso: string): number {
   return Math.round(new Date(`${pacificDay(new Date(iso))}T00:00:00Z`).getTime() / DAY_MS)
@@ -535,6 +634,11 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
   let checkback: string | null = null
   const links: ScanSummary["links"] = []
   const places = new Map<string, number>()
+  const soundValues: boolean[] = []
+  let coldFeet = 0
+  const sectionSeen = new Set<string>()
+  // section_time may be sent once or as a running total: the largest per session + section.
+  const sectionBySession = new Map<string, number>()
 
   for (const e of ev) {
     const d = e.detail ?? {}
@@ -555,6 +659,20 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
       case "form_open": bump("form_open"); break
       case "form_submit": bump("form_submit"); break
       case "optout": bump("optout"); break
+      case "video_sound": if (typeof d.on === "boolean") soundValues.push(d.on); break
+      case "cold_feet": coldFeet += 1; break
+      case "section_view": if (typeof d.section === "string" && d.section) sectionSeen.add(d.section.slice(0, 40)); break
+      case "section_time": {
+        const secs = d.sections && typeof d.sections === "object" && !Array.isArray(d.sections) ? (d.sections as Record<string, unknown>) : {}
+        for (const [id, raw] of Object.entries(secs)) {
+          const n = Number(raw)
+          if (!Number.isFinite(n) || n < 0) continue
+          const k = `${e.session_id ?? e.visitor_id}|${id.slice(0, 40)}`
+          sectionBySession.set(k, Math.max(sectionBySession.get(k) ?? 0, Math.min(n, 6 * 3600)))
+          sectionSeen.add(id.slice(0, 40))
+        }
+        break
+      }
       case "link_click":
         bump("link")
         links.push({ href: typeof d.href === "string" ? d.href.slice(0, 300) : null, text: typeof d.text === "string" ? d.text.slice(0, 120) : null, at: e.created_at })
@@ -592,6 +710,15 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
   const lastScan = scans.length ? scans[scans.length - 1].created_at : null
   const daysBetween = firstScan && lastScan ? pacificDayNumber(lastScan) - pacificDayNumber(firstScan) : null
   const location = Array.from(places.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
+  const sound = soundFrom(soundValues)
+  const sectionSecs = new Map<string, number>()
+  for (const [k, n] of Array.from(sectionBySession.entries())) {
+    const id = k.slice(k.indexOf("|") + 1)
+    sectionSecs.set(id, (sectionSecs.get(id) ?? 0) + n)
+  }
+  const sections = Array.from(sectionSeen)
+    .map(id => ({ id, label: SECTION_LABELS[id] ?? id, seconds: sectionSecs.has(id) ? Math.round(sectionSecs.get(id) as number) : null }))
+    .sort((a, b) => (b.seconds ?? -1) - (a.seconds ?? -1))
 
   const summary: ScanSummary = {
     events: ev.length,
@@ -608,6 +735,11 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
     opted_out: (taps.optout ?? 0) > 0,
     pages_after_letter: pagesAfter,
     links,
+    sound,
+    sound_words: sound ? SOUND_WORDS[sound] : null,
+    sections,
+    sections_words: sections.length ? sections.map(x => (x.seconds !== null ? `${x.label} ${x.seconds} s` : x.label)).join(", ") : null,
+    cold_feet: coldFeet,
     total_seconds: totalSeconds,
     location,
     heat: "",
@@ -626,17 +758,21 @@ export function heatLine(s: Omit<ScanSummary, "heat">, opts: { contacted?: boole
   else if (!s.days_between_scans) parts.push(`scanned ${s.scans} times in one day`)
   else parts.push(`scanned ${s.scans} times over ${plural(s.days_between_scans, "day")}`)
   if (s.devices.length > 1) parts.push(`on ${s.devices.length} devices`)
-  if (s.video.completed) parts.push(s.video.replays > 0 ? "watched the whole video more than once" : "watched the whole video")
-  else if (s.video.furthest_pct > 0) parts.push(`watched ${s.video.furthest_pct}% of the video`)
-  else if (s.video.plays > 0) parts.push("started the video")
+  const soundTail = !s.sound ? "" : s.sound === "on" ? " with sound on" : s.sound === "muted" ? " on mute" : `, ${SOUND_WORDS[s.sound]}`
+  if (s.video.completed) parts.push((s.video.replays > 0 ? "watched the whole video more than once" : "watched the whole video") + soundTail)
+  else if (s.video.furthest_pct > 0) parts.push(`watched ${s.video.furthest_pct}% of the video${soundTail}`)
+  else if (s.video.plays > 0) parts.push(`started the video${soundTail}`)
   if (s.taps["option:number"]) parts.push("asked for a number")
   if (s.taps["option:curious"]) parts.push("said just curious")
   if (s.checkback) parts.push(`wants to hear back in ${CHECKBACK_WORDS[s.checkback] ?? s.checkback}`)
   if (s.form_submitted) parts.push("sent the form")
   else if (s.taps.form_open) parts.push("opened the form but didn't send it")
+  const longest = s.sections.find(x => x.id !== "top" && (x.seconds ?? 0) >= 5)
+  if (longest) parts.push(`stopped longest on ${longest.label} (${longest.seconds} s)`)
   if (s.pages_after_letter.length) parts.push(`looked at ${plural(s.pages_after_letter.length, "other page")}`)
   const tapped = (s.taps.call ?? 0) + (s.taps.text ?? 0) > 0
   if (opts.contacted === true) parts.push("is already a card (called, texted or sent the form)")
+  else if (s.cold_feet > 0) parts.push(s.taps.text ? "tapped Text, tapped Call, no call came in" : "tapped Call, no call came in")
   else if (tapped) parts.push(s.taps.call && s.taps.text ? "tapped Call and Text" : s.taps.call ? "tapped Call" : "tapped Text")
   else if (!s.opted_out && !s.form_submitted) parts.push(opts.contacted === false ? "never called" : "never tapped Call or Text")
   return cap(parts.join(", "))

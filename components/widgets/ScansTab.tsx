@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { useSearchParams } from "next/navigation"
 import { fmtDay, fmtWhen, scanPageCampaignIds, type ScanSummary } from "@/lib/scan"
 import type { ScanRecordView } from "@/lib/scanServer"
-import { ScanTimelineList, heatFor, type ScanSummaryResponse } from "./LetterScans"
+import { ScanDetails, ScanTimelineList, heatFor, type ScanSummaryResponse } from "./LetterScans"
 
 // /campaigns/scans?campaign=<parent id> — every letter whose QR code was
 // scanned: who, which building, how much they did, newest activity first.
@@ -29,13 +29,15 @@ function tapsLine(s: ScanSummary): string | null {
     t.form_submit ? "sent the form" : null,
     t.optout ? "opted out" : null,
     t.link ? `${t.link} link${t.link === 1 ? "" : "s"}` : null,
+    s.cold_feet ? "tapped Call, no call came in" : null,
   ].filter(Boolean)
   return parts.length ? parts.join(" · ") : null
 }
 
 function videoLine(s: ScanSummary): string {
-  if (s.video.completed) return s.video.replays ? `video: all, again ×${s.video.replays}` : "video: all"
-  if (s.video.furthest_pct) return `video: ${s.video.furthest_pct}%`
+  const sound = s.sound === "on" ? ", sound on" : s.sound === "muted" ? ", muted" : s.sound ? ", sound changed" : ""
+  if (s.video.completed) return (s.video.replays ? `video: all, again ×${s.video.replays}` : "video: all") + sound
+  if (s.video.furthest_pct) return `video: ${s.video.furthest_pct}%${sound}`
   return s.video.plays ? "video: started" : "video: not played"
 }
 
@@ -171,7 +173,10 @@ export function ScansTab() {
                   ) : d === "error" ? (
                     <div className="text-red-300">Couldn't load the timeline — tap again.</div>
                   ) : (
-                    <ScanTimelineList items={tests ? d.timeline : d.timeline.filter(t => !t.is_test)} />
+                    <div className="space-y-1.5">
+                      <ScanDetails s={tests ? d.all : d.real} />
+                      <ScanTimelineList items={tests ? d.timeline : d.timeline.filter(t => !t.is_test)} />
+                    </div>
                   )}
                 </div>
               )}

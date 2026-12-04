@@ -63,7 +63,8 @@ const PUBLIC_PATHS = [
   // header checked against WEBSITE_FORM_SECRET inside the route).
   "/api/leads/website-form",
   // Letter QR page (lrghomes.com/q/<code>) — same x-website-secret check inside each route. Not /api/scan/summary or /list (logged-in only).
-  "/api/scan/page", "/api/scan/event", "/api/scan/photo",
+  // /api/scan/sweep: called by Supabase pg_cron like /api/mini/watch (no input, idempotent).
+  "/api/scan/page", "/api/scan/event", "/api/scan/photo", "/api/scan/sweep",
   // GPT-Live phone test line: OpenAI's incoming-call webhook (auth = Standard
   // Webhooks signature verified inside the route).
   "/api/voice-test",

@@ -22,7 +22,11 @@ import {
   buildingLine,
   campaignStarted,
   letterVersion,
+  scanAlertEnabled,
+  scanPageSettings,
   scanTimeline,
+  scanVisit,
+  tappedLine,
   isTestScan,
   normalizeScanCode,
   parseScanBatch,
@@ -34,6 +38,7 @@ import {
   type IncomingEvent,
   type ScanAlertKind,
   type ScanBatch,
+  type ScanDevice,
   type ScanEventRow,
   type ScanPagePayload,
   type ScanRecord,
@@ -161,7 +166,7 @@ export async function recordScanEvents(
   // Read before storing this batch: who had this code before this visitor.
   const prior = await store.visitorIds(record.id, test)
   await store.insertEvents(batch.events.map(e => toRow(record, batch, e, test)))
-  return { stored: batch.events.length, effects: runEffects(store, effects, record, batch, prior, test, now) }
+  return { stored: batch.events.length, effects: runEffects(store, effects, record, campaign, batch, prior, test, now) }
 }
 
 function toRow(record: ScanRecord, b: ScanBatch, e: IncomingEvent, test: boolean): ScanEventInsert {
@@ -185,20 +190,50 @@ function toRow(record: ScanRecord, b: ScanBatch, e: IncomingEvent, test: boolean
   }
 }
 
+/** Who did it, for the alert's device / place line. */
+interface EffectSource { visitor_id: string; device: ScanDevice; city: string | null; region: string | null }
+
+function parentOf(campaign: ScanCampaign | null, record: ScanRecord): string {
+  return campaign ? campaign.parent_campaign_id ?? campaign.id : record.campaign_id
+}
+
 async function runEffects(
   store: ScanStore,
   fx: ScanEffects,
   record: ScanRecord,
+  campaign: ScanCampaign | null,
   batch: ScanBatch,
   prior: string[],
   test: boolean,
   now: Date
 ): Promise<ScanEffectOutcome[]> {
   const planned = plannedScanEffects(batch, prior)
+  const deviceCount = new Set([...prior, batch.visitor_id]).size
+  return applyEffects(store, fx, record, campaign, batch, planned, test, now, deviceCount)
+}
+
+/**
+ * Claim each planned side effect (once per record per kind per Pacific day),
+ * do the do-not-contact write / lead for real letters, and send the alert
+ * when the campaign's switch allows it (config/scan-page.json `alerts`,
+ * `alert_events`). Shared by the event endpoint and the cold-feet sweep.
+ */
+async function applyEffects(
+  store: ScanStore,
+  fx: ScanEffects,
+  record: ScanRecord,
+  campaign: ScanCampaign | null,
+  source: EffectSource,
+  planned: { kind: ScanAlertKind; event: IncomingEvent | null }[],
+  test: boolean,
+  now: Date,
+  deviceCount?: number
+): Promise<ScanEffectOutcome[]> {
   if (!planned.length) return []
+  const settings = scanPageSettings(parentOf(campaign, record))
   const out: ScanEffectOutcome[] = []
-  let context: { heat: string; lead: LinkedLead | null } | null = null
-  const place = [batch.city, batch.region].filter(Boolean).join(", ") || null
+  let context: { events: ScanEventRow[]; heat: string; lead: LinkedLead | null } | null = null
+  const place = [source.city, source.region].filter(Boolean).join(", ") || null
   for (const p of planned) {
     const key = scanClaimKey(p.kind, test, p.event?.at ?? now)
     let claimed = false
@@ -211,8 +246,8 @@ async function runEffects(
     try {
       if (!context) {
         const [events, lead] = await Promise.all([store.events(record.id), store.linkedLead(record.id)])
-        const heat = summarizeScans(events.filter(e => e.is_test === test), { contacted: lead ? true : undefined }).heat
-        context = { heat, lead }
+        const mine = events.filter(e => e.is_test === test)
+        context = { events: mine, heat: summarizeScans(mine, { contacted: lead ? true : undefined }).heat, lead }
       }
       const result: ScanEffectOutcome = { kind: p.kind, claimed: true, alerted: false }
       const extra: string[] = []
@@ -236,19 +271,87 @@ async function runEffects(
           extra.push(lead.line)
         }
       }
-      const deviceCount = p.kind === "new_device" ? new Set([...prior, batch.visitor_id]).size : undefined
+      if (!scanAlertEnabled(settings, p.kind)) { out.push(result); continue }
+      // A scan visit counts the scans before this one (the batch is already stored).
+      const visit = p.kind === "scan" ? scanVisit(context.events, p.event?.at ?? now) : undefined
       const text = scanAlertText({
-        kind: p.kind, test, record, event: p.event, device: batch.device, place, deviceCount,
+        kind: p.kind, test, record, event: p.event, device: source.device, place,
+        deviceCount: p.kind === "second_device" ? deviceCount : undefined, visit,
         heat: context.heat, extra, cardName: context.lead?.name ?? null,
       })
       result.alerted = await fx.alert(text, context.lead)
       // Telegram down: give the next event a chance to say it.
-      if (!result.alerted && p.kind !== "optout" && p.kind !== "form_submit") await store.release(record.id, key)
+      if (!result.alerted && p.kind !== "optout" && p.kind !== "form_submit" && p.kind !== "cold_feet") await store.release(record.id, key)
       out.push(result)
     } catch (e) {
       console.error(`[scan] ${p.kind} side effect failed:`, e instanceof Error ? e.message : String(e))
       out.push({ kind: p.kind, claimed: true, alerted: false })
     }
+  }
+  return out
+}
+
+// ── Cold feet: tapped Call, no call came in ───────────────────────────────
+
+export const COLD_FEET_WAIT_MS = 10 * 60_000
+export const COLD_FEET_MAX_AGE_MS = 90 * 60_000
+
+export interface TapCallRow extends ScanEventRow {
+  id: number
+  mail_record_id: string
+  campaign_id: string
+  scan_code: string
+}
+
+export interface ColdFeetStore extends ScanStore {
+  recordById(id: string): Promise<ScanRecord | null>
+  /** tap_call events created in [from, to]. */
+  tapCalls(from: Date, to: Date): Promise<TapCallRow[]>
+  /** An inbound call (leads row, lead_type call / voicemail) on `line` created in [from, to]. */
+  inboundCall(line: string, from: Date, to: Date): Promise<boolean>
+}
+
+export interface ColdFeetOutcome { tap_id: number; written: boolean; reason: "called" | "cold_feet" | "done_before" | "no_record" }
+
+/**
+ * The delayed pass (GET /api/scan/sweep): every Call tap 10–90 minutes old
+ * with no inbound call on the tapped line between the tap and 10 minutes
+ * after it gets ONE cold_feet event (claim `cold_feet_tap:<tap id>`) and the
+ * cold_feet alert. A tap with a call is left alone; a second sweep writes
+ * nothing new. Test taps follow the normal test rule.
+ */
+export async function sweepColdFeet(store: ColdFeetStore, fx: ScanEffects, now: Date = new Date()): Promise<ColdFeetOutcome[]> {
+  const taps = await store.tapCalls(new Date(now.getTime() - COLD_FEET_MAX_AGE_MS), new Date(now.getTime() - COLD_FEET_WAIT_MS))
+  const out: ColdFeetOutcome[] = []
+  const records = new Map<string, ScanRecord | null>()
+  const campaigns = new Map<string, ScanCampaign | null>()
+  for (const tap of taps) {
+    if (!records.has(tap.mail_record_id)) records.set(tap.mail_record_id, await store.recordById(tap.mail_record_id))
+    const record = records.get(tap.mail_record_id) ?? null
+    if (!record) { out.push({ tap_id: tap.id, written: false, reason: "no_record" }); continue }
+    if (!campaigns.has(record.campaign_id)) campaigns.set(record.campaign_id, await store.campaign(record.campaign_id))
+    const campaign = campaigns.get(record.campaign_id) ?? null
+    const tapAt = new Date(tap.created_at)
+    const line = tappedLine(tap.detail, scanPageSettings(parentOf(campaign, record)), letterVersion(record))
+    if (line && (await store.inboundCall(line, tapAt, new Date(tapAt.getTime() + COLD_FEET_WAIT_MS)))) {
+      out.push({ tap_id: tap.id, written: false, reason: "called" })
+      continue
+    }
+    if (!(await store.claim(record.id, `cold_feet_tap:${tap.id}`))) {
+      out.push({ tap_id: tap.id, written: false, reason: "done_before" })
+      continue
+    }
+    const at = new Date(Math.min(tapAt.getTime() + COLD_FEET_WAIT_MS, now.getTime()))
+    const detail = { tap_ts: tap.created_at, tap_id: tap.id, number: line }
+    await store.insertEvents([{
+      created_at: at.toISOString(), mail_record_id: record.id, campaign_id: tap.campaign_id, scan_code: tap.scan_code,
+      visitor_id: tap.visitor_id, session_id: tap.session_id, event: "cold_feet", path: null, detail,
+      referrer: null, user_agent: null, device: (tap.device as ScanDevice) ?? "other",
+      country: tap.country ?? null, region: tap.region ?? null, city: tap.city ?? null, is_test: tap.is_test,
+    }])
+    out.push({ tap_id: tap.id, written: true, reason: "cold_feet" })
+    const source: EffectSource = { visitor_id: tap.visitor_id, device: (tap.device as ScanDevice) ?? "other", city: tap.city ?? null, region: tap.region ?? null }
+    await applyEffects(store, fx, record, campaign, source, [{ kind: "cold_feet", event: { event: "cold_feet", path: null, detail, at } }], tap.is_test, now)
   }
   return out
 }
@@ -265,8 +368,37 @@ export { pacificDay }
 
 const PAGE = 1000
 
-export function supabaseScanStore(sb: SupabaseClient): ScanStore {
+export function supabaseScanStore(sb: SupabaseClient): ColdFeetStore {
   return {
+    async recordById(id) {
+      const { data } = await sb.from("mail_records").select(SCAN_RECORD_COLUMNS).eq("id", id).maybeSingle()
+      return (data as unknown as ScanRecord | null) ?? null
+    },
+    async tapCalls(from, to) {
+      const { data, error } = await sb
+        .from("scan_events")
+        .select(`${SCAN_EVENT_COLUMNS}, campaign_id, scan_code`)
+        .eq("event", "tap_call")
+        .gte("created_at", from.toISOString())
+        .lte("created_at", to.toISOString())
+        .order("created_at", { ascending: true })
+        .limit(500)
+      if (error) throw new Error(`tap_call read failed: ${error.message}`)
+      return (data ?? []) as unknown as TapCallRow[]
+    },
+    async inboundCall(line, from, to) {
+      // Inbound calls are leads rows on the dialed Twilio line (app/api/leads/voice).
+      const { data, error } = await sb
+        .from("leads")
+        .select("id")
+        .eq("twilio_number", line)
+        .in("lead_type", ["call", "voicemail"])
+        .gte("created_at", from.toISOString())
+        .lte("created_at", to.toISOString())
+        .limit(1)
+      if (error) throw new Error(`inbound call check failed: ${error.message}`)
+      return (data ?? []).length > 0
+    },
     async recordByCode(code) {
       // Codes are [a-z0-9] only (normalizeScanCode), so ilike is an exact,
       // case-insensitive match here — no wildcard can reach it.
