@@ -639,19 +639,7 @@ async function moveToNewerList(
     }
     const hit = findHouseOnList(old, rows)
     if (!hit) continue
-    // Pin the old list's credited rows to the old record before the
-    // person-wide link moves (rows credited before the 2026-12-03 deploy).
-    const { data: fam } = await sb.from("campaigns").select("id").or(`id.eq.${old.campaign_id},parent_campaign_id.eq.${old.campaign_id}`)
-    const famIds = Array.isArray(fam) ? fam.map(c => (c as { id: string }).id) : []
-    if (famIds.length) {
-      const { error: pinErr } = await sb
-        .from("leads")
-        .update({ credit_record_id: old.id })
-        .or(clusterOrs(lead, true).join(","))
-        .in("campaign_id", famIds)
-        .is("credit_record_id", null)
-      if (pinErr) console.warn(`[mail-match] pin to old record failed for ${lead.id}: ${pinErr.message}`)
-    }
+    await pinCreditToRecord(sb, lead, old)
     // A weak link stays weak (no credit until Ryan confirms); a strong one is
     // the same house found by its address.
     const strongOld = !(current.method === "auto_mail_address" || current.method === "auto_surname")
@@ -662,6 +650,25 @@ async function moveToNewerList(
     return rec
   }
   return null
+}
+
+/**
+ * Before a person's link leaves a record for another list's: their rows
+ * credited to that record's mailing family that don't yet name a record get
+ * credit_record_id = it (rows credited between the 2026-12-03 migration and
+ * this code's deploy), so the old list keeps them. Best-effort.
+ */
+export async function pinCreditToRecord(sb: SupabaseClient, lead: ClusterIdentityLite, record: { id: string; campaign_id: string }): Promise<void> {
+  const { data: fam } = await sb.from("campaigns").select("id").or(`id.eq.${record.campaign_id},parent_campaign_id.eq.${record.campaign_id}`)
+  const famIds = Array.isArray(fam) ? fam.map(c => (c as { id: string }).id) : []
+  if (!famIds.length) return
+  const { error } = await sb
+    .from("leads")
+    .update({ credit_record_id: record.id })
+    .or(clusterOrs(lead, true).join(","))
+    .in("campaign_id", famIds)
+    .is("credit_record_id", null)
+  if (error) console.warn(`[mail-match] pin to record ${record.id} failed for ${lead.id}: ${error.message}`)
 }
 
 function clusterOrs(lead: ClusterIdentityLite, withId = false): string[] {
