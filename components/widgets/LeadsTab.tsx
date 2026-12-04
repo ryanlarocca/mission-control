@@ -10,6 +10,7 @@ import {
   Maximize2, Hourglass, Smartphone, Copy,
 } from "lucide-react"
 import { CallScriptPanel } from "./CallScriptPanel"
+import { LetterScansSection } from "./LetterScans"
 import {
   resolveNextTouch, describeTouchWhen, classifyUrgency, isOwedReason, stripOwedPrefix,
   type NextTouch, type NextTouchSummary,
@@ -2974,6 +2975,9 @@ function LeadCard(p: LeadCardProps) {
             )}
             {mailError && <span className="text-red-300 basis-full">{mailError}</span>}
           </div>
+
+          {/* Letter QR scans (MF January 2027): its own block, filled automatically. */}
+          {expanded && <LetterScansSection mailRecordId={group.mailRecordId} />}
 
           <MailRecordPicker
             open={mailPickerOpen}

@@ -5,6 +5,10 @@ import { Loader2, RefreshCw, Plus, X } from "lucide-react"
 import { formatPhone } from "@/lib/utils"
 import { CampaignSegmentsPanel } from "./CampaignSegmentsPanel"
 import { JackieTestPanel } from "./JackieTestPanel"
+import { scanPageCampaignIds } from "@/lib/scan"
+
+// Campaigns with a letter QR page get a link to /campaigns/scans.
+const SCAN_PAGE_CAMPAIGNS = new Set(scanPageCampaignIds())
 
 // Campaign Performance tab — funnel + ROI for every marketing campaign.
 // Reads `/api/campaigns/performance` once on mount and on user refresh.
@@ -292,6 +296,11 @@ export function CampaignPerformanceTab() {
                     <span className="text-zinc-600">·</span>
                     <span className="text-zinc-500">{fmtDate(group.parent.drop_date)}</span>
                   </>
+                )}
+                {SCAN_PAGE_CAMPAIGNS.has(group.parent.id) && (
+                  <a href={`/campaigns/scans?campaign=${group.parent.id}`} className="ml-auto text-sky-400 hover:underline">
+                    Letter scans →
+                  </a>
                 )}
               </div>
               <div className="px-3 py-2 space-y-2">

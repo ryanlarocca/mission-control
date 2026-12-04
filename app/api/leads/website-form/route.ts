@@ -78,6 +78,10 @@ export async function POST(request: NextRequest) {
   const note = str(body.message, 1000)
   const smsConsent = body.smsConsent === true
   const phone = normalizeE164(str(body.phone, 40))
+  // Letter scan page (app/api/scan/event, 2026-12-03): the form came from a
+  // letter's own QR code, so the lead is linked to that letter at insert
+  // (auto_code) and the address matcher below leaves it alone.
+  const mailRecordId = /^[0-9a-f-]{36}$/i.test(str(body.mailRecordId, 36)) ? str(body.mailRecordId, 36) : null
   if (!fullName) return NextResponse.json({ error: "fullName is required" }, { status: 400 })
   if (!phone) return NextResponse.json({ error: `Invalid phone: ${str(body.phone, 40)}` }, { status: 400 })
 
@@ -128,6 +132,7 @@ export async function POST(request: NextRequest) {
       status,
       sms_consent: smsConsent,
       website_ladder: isSeller ? "calling" : null,
+      ...(mailRecordId ? { mail_record_id: mailRecordId, mail_match_method: "auto_code" } : {}),
     })
     .select(FORM_ROW_COLUMNS)
     .single()
