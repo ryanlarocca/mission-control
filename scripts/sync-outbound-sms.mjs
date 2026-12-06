@@ -63,13 +63,28 @@ const outbound = messages.filter(m => m.direction && m.direction.startsWith("out
 console.log(`Twilio: ${messages.length} message(s) total, ${outbound.length} outbound in window.`)
 
 // ── 2. For each outbound, check if it's already logged ──────────────────────
-async function existingOutboundRow(toPhone, bodyPrefix200, dateSentMs) {
+// Twilio's Smart Encoding swaps typographic characters for plain ones before
+// sending (– → -, ’ → ', … → ...), so the delivered body can differ from the
+// text our sender logged. Compare both in that plain form. (2026-12-06: an
+// autopilot text ending "– Ryan LaRocca" was delivered as "- Ryan LaRocca",
+// the exact-prefix match missed, and the card showed the text twice.)
+export const plainText = (s) => String(s ?? "")
+  .normalize("NFKC")
+  .replace(/[\u2018\u2019\u201A\u2032]/g, "'")
+  .replace(/[\u201C\u201D\u201E\u2033]/g, '"')
+  .replace(/[\u2013\u2014\u2212]/g, "-")
+  .replace(/\u2026/g, "...")
+  .replace(/[\u00A0\u2009\u202F]/g, " ")
+  .replace(/\s+/g, " ")
+  .trim()
+
+async function existingOutboundRow(toPhone, bodyPrefix200, dateSentMs, sid) {
   // Match within ±60 min of Twilio's date_sent.
   const lo = new Date(dateSentMs - 60 * 60 * 1000).toISOString()
   const hi = new Date(dateSentMs + 60 * 60 * 1000).toISOString()
   const { data } = await sb
     .from("leads")
-    .select("id, message, created_at, lead_type")
+    .select("id, message, created_at, lead_type, notes")
     .eq("caller_phone", toPhone)
     .in("lead_type", ["sms", "drip_imessage"])
     .is("twilio_number", null)
@@ -77,9 +92,11 @@ async function existingOutboundRow(toPhone, bodyPrefix200, dateSentMs) {
     .lte("created_at", hi)
     .limit(20)
   if (!data) return null
+  // The sender wrote the Twilio SID on its row (autopilot: "[autopilot #2 · SM…]").
+  if (sid) for (const row of data) if ((row.notes || "").includes(sid)) return row
+  const want = plainText(bodyPrefix200).slice(0, 150)
   for (const row of data) {
-    const rowPrefix = (row.message || "").slice(0, 200)
-    if (rowPrefix === bodyPrefix200) return row
+    if (plainText((row.message || "").slice(0, 200)).slice(0, 150) === want) return row
   }
   return null
 }
@@ -115,7 +132,7 @@ for (const m of outbound) {
   if (vendorPhones.has(last10(m.to))) { skipped.push({ m, reason: "vendor number (auto-STOPped marketing sender)" }); continue }
   const bodyPrefix200 = m.body.slice(0, 200)
   const dateSentMs = new Date(m.date_sent || m.date_created).getTime()
-  const existing = await existingOutboundRow(m.to, bodyPrefix200, dateSentMs)
+  const existing = await existingOutboundRow(m.to, bodyPrefix200, dateSentMs, m.sid)
   if (existing) { skipped.push({ m, reason: `already logged (id=${existing.id.slice(0,8)})` }); continue }
   const cluster = await clusterIdentity(m.to)
   if (!cluster) { skipped.push({ m, reason: "no cluster — recipient isn't a known lead" }); continue }
@@ -159,6 +176,7 @@ for (const p of plan) {
     email: p.cluster.email,
     property_address: p.cluster.property_address,
     created_at: p.msg.date_sent || p.msg.date_created, // preserve real send time
+    notes: `[twilio-sync ${p.msg.sid}]`,
   }
   if (p.cluster.drip_campaign_type) row.drip_campaign_type = p.cluster.drip_campaign_type
   const { error } = await sb.from("leads").insert(row)
