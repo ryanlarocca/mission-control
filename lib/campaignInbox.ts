@@ -5,6 +5,8 @@ import { getGmailClient } from "@/lib/gmail"
 import { sendCampaignAlert, sendCampaignDocument } from "@/lib/campaignAlerts"
 import { buildEmailMime, toGmailRaw } from "@/lib/emailMime"
 import { addSuppression } from "@/lib/suppression"
+import { LADDER_LABEL, isLadder, ladderButtons, warmOnReply } from "@/lib/agentLadder"
+import { autoTrackDeal, autoTrackLine } from "@/lib/dealAutoTrack"
 import { completeText, extractJsonObject, hasLlmKey, SONNET } from "@/lib/llm"
 import { normalizeAltPhones, parseUsPhone10, to10Digit, toE164Phone } from "@/lib/relationships"
 import type { AlertSubject } from "@/lib/alertSubject"
@@ -569,6 +571,30 @@ async function handleContactMessage(
     await sb.from("campaign_events").update({ triage: triage.label, ai_summary: triage.summary }).eq("id", ev.id)
   }
 
+  // A genuine reply ends the cold emails and warms the card (Ryan 2026-12-05,
+  // reversing the 07-20 "replies do NOT pause the drip"): the contact leaves
+  // the active cold list, anything queued is cancelled, and a card that is
+  // unsorted or cold (D) moves to C. A and B stay where he put them.
+  await sb.from("campaign_contacts").update({ status: "replied", next_touch_at: null, updated_at: nowIso }).eq("id", contact.id).eq("status", "active")
+  await cancelQueuedSends(sb, contact.id, "replied: cold emails stop")
+  const warmed = card ? await warmOnReply(sb, card.id) : { from: null, to: null }
+  // A deal with a street address goes straight onto the deal tracker.
+  const tracked = triage?.label === "deal" && triage.address
+    ? await autoTrackDeal(sb, {
+        address: triage.address,
+        contactName: contact.name ?? card?.name ?? contact.email,
+        relationshipId: card?.id ?? null,
+        contactPhone: contact.phone,
+        contactEmail: sender || contact.email,
+        channel: "email",
+        gmailThreadId: threadId,
+        mailbox,
+        text: (fresh || subject).slice(0, 500),
+        source: "agent-email",
+      })
+    : null
+  if (tracked?.status === "skipped" && tracked.reason !== "no street address") console.error("[campaign-inbox] deal not auto-tracked:", tracked.reason)
+
   // Full message in the alert (Ryan 2026-07-29: Pamela's cut off at 220
   // chars). Cap only for Telegram's 4096-char message limit, and say so.
   // The first line keeps the exact "AGENT REPLY — <name> (after T#)" shape
@@ -577,12 +603,16 @@ async function handleContactMessage(
   const truncated = alertBody.length > 3200
   if (truncated) alertBody = alertBody.slice(0, 3200)
   const tag = triage ? TRIAGE_TAGS[triage.label] ?? "" : ""
+  const rung = isLadder(warmed.to) ? LADDER_LABEL[warmed.to] : null
   const cardLine = card
     ? card.isNew
-      ? `🆕 New contact — added to Relationships (Agent, tier B).`
-      : `📇 On their Relationships card${card.category ? ` (${esc(card.category)}${card.tier ? ` · ${esc(card.tier)}` : ""})` : ""}.`
-    : ""
-  const headline = [tag && `${tag}${triage?.address ? ` — ${esc(triage.address)}` : ""}`, cardLine].filter(Boolean).join("  ")
+      ? `🆕 New contact — added to Relationships as warm (C). Cold emails stop.`
+      : warmed.from !== warmed.to
+        ? `📇 Moved to warm (C). Cold emails stop.`
+        : `📇 On their Relationships card${rung ? ` — ${esc(rung)}` : card.category ? ` (${esc(card.category)})` : ""}. Cold emails stop.`
+    : "Cold emails stop."
+  const trackedLine = tracked ? autoTrackLine(tracked) : ""
+  const headline = [tag && `${tag}${triage?.address ? ` — ${esc(triage.address)}` : ""}`, cardLine, trackedLine].filter(Boolean).join("  ")
   const phonesLine = card?.phonesLine ? esc(card.phonesLine) : ""
   const files = listAttachments(payload)
   // The alert records its card (2026-11-11), so Draft: and a typed reply find
@@ -590,7 +620,7 @@ async function handleContactMessage(
   const about = card ? agentReplyAbout(card.id, await cardPhone(sb, card.id), contact.phone) : null
   const alertId = await sendCampaignAlert(sb,
     `✉️ <b>AGENT REPLY</b> — <b>${esc(contact.name ?? contact.email ?? "")}</b> (after T${contact.touch_number})${headline ? `\n${headline}` : ""}${phonesLine ? `\n${phonesLine}` : ""}\n"${esc(alertBody)}"${truncated ? "\n… [message truncated — full email in Gmail]" : ""}${files.length ? `\n📎 ${files.length} attachment${files.length === 1 ? "" : "s"} below` : ""}\n\nDrip continues as scheduled. Reply to this message to send it as a threaded email from ${esc(mailbox)}, or "draft: your guidance" for a Claude draft first.`,
-    { about }
+    { about, ...(card ? { buttons: ladderButtons(card.id, warmed.to) } : {}) }
   )
   if (files.length) await forwardAttachments(sb, gmail, { gmailId, payload, who: contact.name ?? contact.email ?? "agent", replyTo: alertId })
 }

@@ -118,6 +118,15 @@ describe("canary gate (brief: Primary 3 days running)", () => {
     expect(advisory.decision).toBe("advance")
   })
 
+  it("noDrop (2026-12-06): a red day holds the rung but the auto-pause still fires", () => {
+    const st = { ...freshState(), step: 2, entered_step: "2026-10-01", healthy_days: 2 }
+    const red = evaluateSenderDay({ sender: buys, state: st, day: "2026-10-06", metrics: { ...greenDay(20), bounces: 2 }, trailing: { sent: 60, bounces: 0, replies: 2 }, gates: { ...gates, noDrop: true } })
+    expect(red.status).toBe("🔴")
+    expect(red.decision).toBe("hold")
+    expect(red.state.step).toBe(2)
+    expect(red.autoPause).not.toBeNull()
+  })
+
   it("Spam two days running pauses; one Spam day only warns", () => {
     let st = { ...freshState(), step: 1, entered_step: "2026-10-01" }
     st = withCanaryVerdict(st, "2026-10-06", "spam")

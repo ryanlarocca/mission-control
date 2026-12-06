@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { getLeadsClient } from "@/lib/leads"
 import {
-  CADENCE, RELATIONSHIP_TYPES,
+  RELATIONSHIP_TYPES, cadenceDaysFor,
   daysSince, fetchAllRelationships, queueOrder, toApiContact,
 } from "@/lib/relationships"
 import type { ApiContact } from "@/lib/relationships"
@@ -39,11 +39,11 @@ export async function GET() {
     const isDue = (row: (typeof rows)[number]): boolean => {
       if (!row.phone) return false                       // phoneless contacts can't be queued
       if (row.status === "do_not_contact") return false  // removed from rotation
-      const tier = (row.tier || "C").trim().toUpperCase()
-      if (tier === "E") return false                     // tier E = excluded from queue
+      // Agents queue only on A (30 days) and B (60); C, D and let go never do.
+      const cadenceDays = cadenceDaysFor(row.category, row.tier)
+      if (cadenceDays === null) return false             // tier E, or an agent below B
       if (row.snooze_until && new Date(row.snooze_until) > now) return false
       const lastDate = row.last_contacted_at ? new Date(row.last_contacted_at) : null
-      const cadenceDays = CADENCE[tier] ?? 45
       return daysSince(lastDate) >= cadenceDays
     }
 

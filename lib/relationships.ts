@@ -11,6 +11,18 @@ import { normalizeCategory } from "@/lib/crms"
 
 // Cadence days by tier — how long after the last touch a contact is "due".
 export const CADENCE: Record<string, number> = { A: 30, B: 45, C: 60, D: 365 }
+// Agents follow the ladder (2026-12-06): only A (monthly) and B (every 60
+// days) are his to call, so only they come up in the daily queue. C is warm
+// (email, or a text every 4 months), D is cold email, E is let go — none of
+// those are queued. Every other contact type keeps the tier cadence above.
+export const AGENT_CADENCE: Record<string, number> = { A: 30, B: 60 }
+/** Days between touches for this card, or null when it never comes up in the daily queue. */
+export function cadenceDaysFor(category: string | null | undefined, tier: string | null | undefined): number | null {
+  const t = (tier || "C").trim().toUpperCase()
+  if (t === "E") return null
+  if (normalizeCategory(category ?? "") === "Agent") return AGENT_CADENCE[t] ?? null
+  return CADENCE[t] ?? 45
+}
 
 export const RELATIONSHIP_TYPES: readonly RelationshipCategory[] = [
   "Agent", "Vendor", "Personal", "PM", "Investor", "PrivateMoney",
@@ -198,8 +210,8 @@ export function toApiContact(row: RelationshipRow): ApiContact {
   const tier = (row.tier || "C").trim().toUpperCase()
   const lastDate = row.last_contacted_at ? new Date(row.last_contacted_at) : null
   const daysSinceLast = daysSince(lastDate)
-  const cadenceDays = CADENCE[tier] ?? 45
-  const daysOverdue = Math.max(0, daysSinceLast - cadenceDays)
+  const cadenceDays = cadenceDaysFor(row.category, tier)
+  const daysOverdue = cadenceDays === null ? 0 : Math.max(0, daysSinceLast - cadenceDays)
   const notes = (row.notes ?? "").trim()
   const hasNotes = notes.length > 0
   // Staleness mirrors the old [enriched: DATE] behavior: only a contact that

@@ -88,7 +88,14 @@ export function loadSenderConfig({ env = process.env, configPath = SENDERS_CONFI
   // and an empty config must mean "nothing sends", never "send as whatever
   // the env says". config/campaign-senders.json is the only sender source.
   const workhorse = enabled.find((s) => s.role === "workhorse") ?? enabled[0] ?? null
-  return { gates, all: senders, senders: enabled, workhorse }
+  // The cold sequence (2026-12-06): which mailbox carries it and how many
+  // emails long it is. Defaults keep an old config file working.
+  const coldTouches = Number(raw.sequence?.coldTouches)
+  const sequence = {
+    coldSender: String(raw.sequence?.coldSender ?? workhorse?.email ?? "").trim().toLowerCase() || null,
+    coldTouches: Number.isInteger(coldTouches) && coldTouches > 0 ? coldTouches : 2,
+  }
+  return { gates, all: senders, senders: enabled, workhorse, sequence }
 }
 
 export const stateKey = (email) => `sender:${email.toLowerCase()}`
@@ -301,7 +308,9 @@ export function evaluateSenderDay({ sender, state, day, metrics, trailing, gates
     decision = "gap"
     next.held_reason = st.entered_step ? "no sends today — streak reset" : st.held_reason
   } else if (status === "🔴") {
-    if (st.step > 0) {
+    // noDrop (Ryan 2026-12-06: no step-downs): a red day holds the rung. The
+    // auto-pause below still stops the sender on a red bounce day or spam.
+    if (st.step > 0 && !gates.noDrop) {
       decision = "drop"
       next = { ...next, step: st.step - 1, entered_step: day, healthy_days: 0, held_reason: warnings.find((w) => w.level === "red")?.text ?? null, last_change: day }
     } else {

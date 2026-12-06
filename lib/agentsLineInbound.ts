@@ -3,6 +3,7 @@ import { formatUsPhone, isPlaceholderName, last10, toE164, type OfficeCaller } f
 import { relationshipsByAnyPhone, settleNewRelationship } from "./relationships"
 import type { AlertSubject } from "./alertSubject"
 import { queueInboundNote } from "./inboundFacts"
+import { NEW_AGENT_LADDER } from "./agentLadder"
 
 // Agents line (650) 910-4007 + agent email-campaign replies → Relationships.
 //
@@ -21,7 +22,7 @@ import { queueInboundNote } from "./inboundFacts"
 export const AGENTS_LINE = "+16509104007"
 export const AGENTS_LINE_DISPLAY = "(650) 910-4007"
 export const AGENT_CONTACT_CATEGORY = "Agent"
-export const AGENT_CONTACT_TIER = "B" // Ryan 2026-10-01: agents default to B
+export const AGENT_CONTACT_TIER = "C" // Ryan 2026-12-06: a new agent card starts warm (ladder C); he promotes from the alert buttons. (Was B, 2026-10-01.)
 export const AGENTS_LINE_SOURCE = "Agents Line"
 export const AGENT_EMAIL_SOURCE = "Agent Email Campaign"
 
@@ -178,12 +179,15 @@ async function maybeReactivate(
   if (args.reactivate === false || rel.status !== "do_not_contact") return rel
   const verb = args.channel === "call" ? "called" : args.channel === "sms" ? "texted" : "emailed"
   const where = args.channel === "email" ? "replied to the agent email campaign" : `${verb} the agents line`
-  const { data: cur } = await sb.from("relationships").select("notes").eq("id", rel.id).single()
+  const { data: cur } = await sb.from("relationships").select("notes, ladder").eq("id", rel.id).single()
   const prev = String(cur?.notes ?? "").trim()
-  const line = `[${stampDay()}] Reactivated — ${where}; back in the Relationships queue.`
+  // Back as warm (C) unless he already put them on a phone rung (2026-12-06):
+  // they reached out themselves, so they are no longer cold or let go.
+  const keep = cur?.ladder === "A" || cur?.ladder === "B" || cur?.ladder === "C"
+  const line = `[${stampDay()}] Reactivated — ${where}${keep ? "" : "; now warm (C)"}.`
   const { error } = await sb
     .from("relationships")
-    .update({ status: "active", notes: prev ? `${prev}\n\n${line}` : line })
+    .update({ status: "active", notes: prev ? `${prev}\n\n${line}` : line, ...(keep ? {} : { ladder: NEW_AGENT_LADDER, tier: NEW_AGENT_LADDER, ladder_at: new Date().toISOString() }) })
     .eq("id", rel.id)
   if (error) {
     console.error("[agents-inbound] reactivate failed:", error.message)
@@ -212,7 +216,7 @@ async function createAgentRelationship(
   const verb = channel === "call" ? "called" : channel === "sms" ? "texted" : "emailed"
   const where = channel === "email" ? "replied to the agent email campaign" : `${verb} the agents line (${AGENTS_LINE_DISPLAY})`
   const notes = campaign
-    ? `Agent from the email campaign — ${where} ${stampDay()}${campaign.touch_number ? ` after touch ${campaign.touch_number}` : ""}. Added to Relationships automatically (tier ${AGENT_CONTACT_TIER}).`
+    ? `Agent from the email campaign — ${where} ${stampDay()}${campaign.touch_number ? ` after touch ${campaign.touch_number}` : ""}. Added to Relationships automatically as warm (C).`
     : `New contact — ${where} ${stampDay()}. Not previously in Leads or Relationships. Name/category are placeholders until the transcript (or Ryan) fills them in.`
   const source = args.source ?? (channel === "email" ? AGENT_EMAIL_SOURCE : AGENTS_LINE_SOURCE)
   const { data, error } = await sb
@@ -223,6 +227,8 @@ async function createAgentRelationship(
       email: email ?? null,
       category: AGENT_CONTACT_CATEGORY,
       tier: AGENT_CONTACT_TIER,
+      ladder: NEW_AGENT_LADDER,
+      ladder_at: new Date().toISOString(),
       notes,
       source,
       status: "active",
@@ -278,7 +284,7 @@ export function describeAgent(rel: Extract<AgentContact, { kind: "relationship" 
   if (rel.category && !rel.isNew) who += ` (${esc(rel.category)})`
   if (rel.campaign) who += ` (after T${rel.campaign.touch_number})`
   else who += " (not in campaign list)"
-  if (rel.isNew) who += ` — new contact, added to Relationships (tier ${AGENT_CONTACT_TIER})`
+  if (rel.isNew) who += ` — new contact, added to Relationships as warm (C)`
   return who
 }
 

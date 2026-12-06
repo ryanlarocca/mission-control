@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server"
 import { getLeadsClient } from "@/lib/leads"
 import { markDraftSent } from "@/lib/reply/record"
-import { CADENCE } from "@/lib/relationships"
+import { CADENCE, cadenceDaysFor } from "@/lib/relationships"
 
 // Logs an outreach touch. Inserts one row into `relationship_touches`
 // (replaces the BoB "Log" tab) and, on a "sent", advances the contact's
@@ -83,9 +83,9 @@ export async function POST(request: Request) {
       // Snooze for one cadence period of the contact's tier. The tier comes
       // from the row (the client's copy can be stale), falling back to the
       // body, then to the C cadence.
-      const { data: cur } = await supabase.from("relationships").select("tier").eq("id", id).single()
+      const { data: cur } = await supabase.from("relationships").select("tier, category").eq("id", id).single()
       const t = String(cur?.tier ?? tier ?? "C").trim().toUpperCase()
-      const days = CADENCE[t] ?? CADENCE.C
+      const days = cadenceDaysFor(cur?.category, t) ?? CADENCE[t] ?? CADENCE.C
       const until = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
       const upd = await supabase.from("relationships").update({ snooze_until: until }).eq("id", id)
       snoozeWritten = !upd.error

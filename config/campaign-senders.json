@@ -10,41 +10,68 @@
     "CAMPAIGN_SENDERS env (comma list of addresses) narrows the enabled set at runtime; unset = every sender with enabled:true. This file is the ONLY sender source — CAMPAIGN_SEND_AS is dead (removed 2026-09-06, rebuild item 4); no enabled sender here = the engine refuses to run.",
     "Per-sender health + auto-pause (rebuild item 3, 2026-09-05): each mailbox pauses ON ITS OWN — bounce red day, Gmail throttle, DWD auth failure, or canary in Spam two days running — for autoPauseHours, then resumes by itself; the other sender keeps sending. Telegram: 'pause buys' / 'resume offers' / 'canary buys primary|promotions|spam' / 'reputation offers high|medium|low|bad' / 'campaign status'.",
     "2026-11-20 (Ryan): buys landed in Spam (judge C36 + a fresh Gmail inbox) at 100/day, so buys is paused with no end date (retest ~Dec 21) and offers is capped at 30/day (ceiling 40 -> 30). October at ~20/day drew the replies; the volume climb didn't. Raise a ceiling only on Ryan's say-so.",
-    "requireCanaryVerdict: the brief's 'canary Primary 3 days running' gate. true = a sender cannot advance a rung until its last minHealthyDays recorded canary verdicts are all 'primary' and the newest is at most canaryVerdictMaxAgeDays old. Verdicts come from Ryan reading the judge inbox (CAMPAIGN_CANARY_TO) and replying 'canary <label> <verdict>' on Telegram. requirePostmaster stays false until Postmaster Tools has the new domains and shows a reputation (weeks of volume) — 'reputation <label> <level>' records what the dashboard shows."
+    "requireCanaryVerdict: the brief's 'canary Primary 3 days running' gate. true = a sender cannot advance a rung until its last minHealthyDays recorded canary verdicts are all 'primary' and the newest is at most canaryVerdictMaxAgeDays old. Verdicts come from Ryan reading the judge inbox (CAMPAIGN_CANARY_TO) and replying 'canary <label> <verdict>' on Telegram. requirePostmaster stays false until Postmaster Tools has the new domains and shows a reputation (weeks of volume) — 'reputation <label> <level>' records what the dashboard shows.",
+    "2026-12-06 (Ryan, agent funnel): TWO LANES. The Relationships card decides (scripts/campaign-lanes.mjs): no card or ladder D = cold; ladder C = warm; A/B, let go, do-not-contact and unsorted cards get no campaign email. `sequence.coldSender` carries ALL cold email whoever emailed the contact before (buys is the burner); `sequence.coldTouches` = emails per round (2), then the list waits for new copy (scripts/campaign-rounds.mjs sends the three round alerts). offers is the warm sender and is DISABLED until the monthly warm email is designed, so it sends nothing. Sends go out 7 days a week (SEND_WEEKENDS in campaign-gates.mjs). buys restarts at 10/day and climbs about 50% a week: one rung per 7 healthy days; `noDrop` = a red day holds the rung (auto-pause still stops it on bounces or spam); the 'replies still arriving' hold is off (replyCheckMinSends is out of reach) so a quiet week cannot stall the ramp."
   ],
   "gates": {
-    "minHealthyDays": 2,
+    "minHealthyDays": 7,
     "healthyDayMinFraction": 0.6,
     "maxWeekOverWeek": 2,
     "bounceHoldRate": 0.01,
     "bounceRedRate": 0.02,
-    "replyCheckMinSends": 40,
+    "replyCheckMinSends": 1000000,
     "requireCanaryVerdict": true,
     "canaryVerdictMaxAgeDays": 7,
     "requirePostmaster": false,
     "autoPauseHours": 48,
-    "gapWarnDays": 2
+    "gapWarnDays": 2,
+    "noDrop": true
   },
   "senders": {
     "ryan@lrghomesbuys.com": {
       "enabled": true,
       "role": "workhorse",
       "label": "buys",
-      "ramp": [5, 10, 20, 35, 50, 75, 100],
-      "ceiling": 100,
+      "ramp": [
+        10,
+        15,
+        22,
+        33,
+        50,
+        75,
+        110,
+        165,
+        200
+      ],
+      "ceiling": 200,
       "segment": "drip",
       "replyTo": null
     },
     "ryan@lrghomesoffers.com": {
-      "enabled": true,
+      "enabled": false,
       "role": "understudy",
       "label": "offers",
-      "ramp": [3, 5, 10, 20, 30, 40],
+      "ramp": [
+        3,
+        5,
+        10,
+        20,
+        30,
+        40
+      ],
       "ceiling": 30,
       "segment": "relationships",
-      "segmentTiers": ["A", "B", "C"],
-      "overflow": true,
+      "segmentTiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "overflow": false,
       "replyTo": null
     }
+  },
+  "sequence": {
+    "coldSender": "ryan@lrghomesbuys.com",
+    "coldTouches": 2
   }
 }

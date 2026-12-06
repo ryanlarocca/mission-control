@@ -54,3 +54,4 @@ scripts/.email-verify-report.json
 scripts/.email-verify-report.csv
 scripts/.campaign-dns-cache.json
 scripts/.campaign-verify-state.json
+scripts/.campaign-round-state.json

@@ -66,7 +66,9 @@ import { createClient } from "@supabase/supabase-js"
 import { TOUCHES, renderTouch, nextOffsetDays } from "./campaign-touches.mjs"
 import { loadSenderConfig, loadSenderStates, saveSenderState, capFor, evaluateSenderDay, fetchRelationshipEmails, fetchReplierIds, GENUINE_REPLY_OR, isGenuineReply, isDealReply, fetchLastSenderByContact, fetchLastSendByContact, assignSender, priorityOf, isSenderPaused, pauseLabel, withPause, withResume, withCanaryVerdict } from "./campaign-senders.mjs"
 import { judgeConfigured, connectJudge, disconnectJudge, readCanaryMessages, newestCanary, describePlacement, decideVerdict, canaryOldEnough, planBackfill, stallReason, verdictWord, isJudgeAuthError, judgeErrorText, JUDGE_SEARCH_DAYS, BACKFILL_SEARCH_DAYS } from "./canary-judge.mjs"
-import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, describeRemovedSends, touchesOfRemoves, bounceBreaker, isDayStopped, withDayStop, partitionTouchOne, t1Supply, describeT1Supply, CANARY2_REMINDER_KEY, canary2ReminderDue, canary2ReminderText, withCanary2Reminder, windowStartIso, respreadSlot } from "./campaign-gates.mjs"
+import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, describeRemovedSends, touchesOfRemoves, bounceBreaker, isDayStopped, withDayStop, partitionTouchOne, t1Supply, describeT1Supply, CANARY2_REMINDER_KEY, canary2ReminderDue, canary2ReminderText, withCanary2Reminder, windowStartIso, respreadSlot, isSendDay } from "./campaign-gates.mjs"
+import { fetchLaneIndex, laneOf } from "./campaign-lanes.mjs"
+import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
 import { verifyMany, verifyAction, isDraftEligible, unknownTwice, selectVerifyCandidates, summarizeVerification, summaryLine, isSandboxKey, VerifierAuthError, VERIFIER_ENV, VERIFY_DAILY_MAX_DEFAULT } from "./campaign-verify.mjs"
 
@@ -95,6 +97,12 @@ for (const line of fs.readFileSync(path.join(REPO_ROOT, ".env.local"), "utf-8").
 // across all senders (safety net, not a ramp).
 const SENDER_CFG = loadSenderConfig()
 const SENDERS = SENDER_CFG.senders
+// Two lanes since 2026-12-06 (Ryan): the cold sequence goes out from ONE
+// mailbox (the burner), whoever emailed the contact before, and it is
+// COLD_TOUCHES emails long. After the last one a contact waits for the next
+// round (new copy), it is not parked.
+const COLD_SENDER = SENDERS.find((x) => x.email === SENDER_CFG.sequence.coldSender) ?? null
+const COLD_TOUCHES = SENDER_CFG.sequence.coldTouches
 const SENDER_STATE = new Map() // email → ramp state, filled by loadRamp()
 const TOTAL_DRAFT_CEILING = Number(process.env.CAMPAIGN_DRAFT_CAP || 200)
 const TOTAL_SEND_CEILING = Number(process.env.CAMPAIGN_SEND_CAP || 200)
@@ -189,7 +197,7 @@ function randomSendSlot() {
   const now = new Date()
   for (let add = 1; add <= 4; add++) {
     const parts = ptDateParts(new Date(now.getTime() + add * 86400_000))
-    if (parts.weekday === "Sat" || parts.weekday === "Sun") continue
+    if (!isSendDay(parts.weekday)) continue
     const minuteOfDay = 7 * 60 + Math.floor(Math.random() * 10 * 60) // 7:00a-4:59p PT
     return ptSlotToUtcIso(Number(parts.year), Number(parts.month), Number(parts.day), Math.floor(minuteOfDay / 60), minuteOfDay % 60)
   }
@@ -202,7 +210,7 @@ function nextWeekdayLabel() {
   for (let add = 1; add <= 4; add++) {
     const d = new Date(now.getTime() + add * 86400_000)
     const parts = ptDateParts(d)
-    if (parts.weekday === "Sat" || parts.weekday === "Sun") continue
+    if (!isSendDay(parts.weekday)) continue
     return new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric" }).format(d)
   }
   return "the next weekday"
@@ -297,7 +305,7 @@ async function fetchSuppressionSets() {
     const { data, error } = await sb
       .from("suppression")
       .select("email, phone")
-      .in("channel", ["email", "all"])
+      .in("channel", ["email", "all", "sms"]) // one removal rule (2026-12-06): a text STOP stops email too
       .order("id", { ascending: true })
       .range(from, from + 999)
     if (error) throw new Error(`suppression fetch: ${error.message}`)
@@ -403,7 +411,7 @@ function gatedMintAllowedToday() {
   if (args.includes("--mint-now")) return true // rehearsal flag (use with --dry-run)
   if (laHourNow() < MINT_HOUR) return false // batch mints on the first pass after MINT_HOUR PT, for the next weekday
   const wd = laWeekdayNow()
-  if (wd === "Sat" || wd === "Sun") return false // Mon-Fri only: Friday's 11 AM batch is Monday's (Ryan 2026-10-02); weekend mints would double it
+  if (!isSendDay(wd)) return false // non-send days never mint (every day is a send day since 2026-12-06)
   const p = ptDateParts(new Date())
   const today = `${p.year}-${p.month}-${p.day}`
   try {
@@ -424,7 +432,7 @@ function markGatedMinted() {
 function autoMintAllowedToday() {
   if (args.includes("--mint-now")) return true // rehearsal flag (use with --dry-run)
   const wd = laWeekdayNow()
-  return wd !== "Sat" && wd !== "Sun"
+  return isSendDay(wd)
 }
 
 /** Sends recorded on the most recent weekday before today (PT). */
@@ -432,7 +440,7 @@ async function sentOnPreviousWeekday() {
   const now = new Date()
   for (let back = 1; back <= 4; back++) {
     const p = ptDateParts(new Date(now.getTime() - back * 86400_000))
-    if (p.weekday === "Sat" || p.weekday === "Sun") continue
+    if (!isSendDay(p.weekday)) continue
     const start = ptSlotToUtcIso(Number(p.year), Number(p.month), Number(p.day), 0, 0)
     const end = new Date(new Date(start).getTime() + 86400_000).toISOString()
     const { count, error } = await sb.from("campaign_sends").select("id", { count: "exact", head: true }).eq("status", "sent").gte("sent_at", start).lt("sent_at", end)
@@ -526,7 +534,7 @@ async function draftPass() {
   for (let from = 0; ; from += 1000) {
     let dueQuery = sb
       .from("campaign_contacts")
-      .select("id, name, first_name, email, phone, status, touch_number, next_touch_at, cohort, variant, property_address, import_flags, verified_at, verify_result, verify_accept_all")
+      .select("id, name, first_name, email, alt_emails, phone, alt_phones, relationship_id, status, touch_number, next_touch_at, cohort, variant, property_address, import_flags, verified_at, verify_result, verify_accept_all")
       .eq("status", "active")
       .not("email", "is", null)
       .lte("next_touch_at", new Date().toISOString())
@@ -585,6 +593,10 @@ async function draftPass() {
   let lintFailed = 0
   const variantCounts = {}
   const heldByVerify = {} // why → count (Task 5 send rule)
+  const heldByLane = {} // why → count (the card decides, 2026-12-06)
+  let waitingNextRound = 0
+  const lanes = await fetchLaneIndex(sb)
+  if (!COLD_SENDER) log(`draft pass: the cold sender ${SENDER_CFG.sequence.coldSender ?? "(none configured)"} is not enabled — nothing will be drafted`)
   for (const c of dueList) {
     if (drafted >= totalBudget) break
     if (openContacts.has(c.id)) continue // already drafted/approved and waiting for its slot
@@ -595,9 +607,15 @@ async function draftPass() {
       }
       continue
     }
+    // The card decides: only the cold lane (no card, or ladder D) gets the
+    // cold sequence. A/B, warm (C), let go, do-not-contact and unsorted cards
+    // are never drafted, whatever the campaign list says.
+    const lane = laneOf(c, lanes)
+    if (lane.lane !== "cold") { heldByLane[lane.why] = (heldByLane[lane.why] || 0) + 1; continue }
     const elig = isDraftEligible(c, { required: verifyRequired })
     if (!elig.eligible) { heldByVerify[elig.why] = (heldByVerify[elig.why] || 0) + 1; continue } // stays due; the morning verify pass catches it
     const touch = c.touch_number + 1
+    if (touch > COLD_TOUCHES) { waitingNextRound++; continue } // finished this round — waits for the next round's copy
     const rendered = renderTouch(touch, c, templates)
     if (!rendered) {
       // sequence complete — park the contact
@@ -616,7 +634,9 @@ async function draftPass() {
     // workhorse budget is spent) an overflow-enabled sender with budget left.
     // A sender whose budget is spent skips the contact — it stays due for
     // the next pass.
-    const sender = assignSender({ contact: c, senders: SENDERS, relEmails, lastSender, budgets })
+    // Cold email always goes out from the cold sender (the burner), never
+    // from the mailbox that happened to email them last (2026-12-06).
+    const sender = COLD_SENDER
     if (!sender || (budgets.get(sender.email) ?? 0) <= 0) continue
     if (!auto) gatedTouches.add(touch)
     // Every T1 is a UNIQUE Claude-composed body from the LIVE T1 template
@@ -626,9 +646,10 @@ async function draftPass() {
     // before it can be queued; a lint failure skips the contact.
     let variant = null
     let composed = null
-    const vt = touch === 1
-      ? livePitchVariant(templates.get(1), c.id) ?? (c.variant ? variants.get(`${touch}:${c.variant}`) : null)
-      : c.variant ? variants.get(`${touch}:${c.variant}`) : null
+    // Every email in the cold sequence is composed per person from the live
+    // template for its touch (email #2 too: an identical body sent twice is
+    // refused at send time, and identical bulk text reads as spam).
+    const vt = livePitchVariant(templates.get(touch), c.id, touch) ?? (c.variant ? variants.get(`${touch}:${c.variant}`) : null)
     if (vt) {
       try {
         if (!editExamples.has(touch)) editExamples.set(touch, await loadEditExamples(sb, touch))
@@ -693,7 +714,8 @@ async function draftPass() {
   }
   const needReview = drafted - autoApproved
   const fromList = SENDERS.filter((s) => perSender.get(s.email)).map((s) => `${s.email} (${perSender.get(s.email)})`).join(", ") || "nobody"
-  const heldNote = Object.keys(heldByVerify).length ? `, held by the verify rule: ${Object.entries(heldByVerify).map(([k, v]) => `${v} ${k}`).join(", ")}` : ""
+  const laneNote = Object.keys(heldByLane).length ? `, held by their card: ${Object.entries(heldByLane).map(([k, v]) => `${v} ${k}`).join(", ")}` : ""
+  const heldNote = (Object.keys(heldByVerify).length ? `, held by the verify rule: ${Object.entries(heldByVerify).map(([k, v]) => `${v} ${k}`).join(", ")}` : "") + laneNote + (waitingNextRound ? `, ${waitingNextRound} finished this round` : "")
   log(`draft pass done: ${drafted} drafted (${autoApproved} auto-approved, ${needReview} gated) from ${fromList}, ${skippedSupp} newly suppressed, ${lintFailed} rejected by lint${heldNote}`)
   if (lintFailed && !dryRun) bumpHealthCounter("lint_rejected", lintFailed)
   if (gatedAllowed && !dryRun) markGatedMinted()
@@ -712,6 +734,48 @@ async function draftPass() {
       ]
     )
   }
+}
+
+// ---------- ROUND pass ----------
+// Once a day: where the cold list stands in its two-email round, and the
+// three alerts Ryan asked for (email #2 starts / three-quarters / finished).
+const ROUND_STATE = path.join(__dirname, ".campaign-round-state.json")
+async function roundPass() {
+  const today = ptToday()
+  try { if (!dryRun && JSON.parse(fs.readFileSync(ROUND_STATE, "utf-8")).last === today) return } catch { /* first run */ }
+  const { data: row, error: sErr } = await sb.from("campaign_settings").select("value").eq("key", COLD_ROUND_KEY).maybeSingle()
+  if (sErr) throw new Error(`round state fetch: ${sErr.message}`)
+  if (!row?.value?.started_at) { log("round pass: no cold round has been started — nothing to report"); return }
+  const sets = await fetchSuppressionSets()
+  const lanes = await fetchLaneIndex(sb)
+  const verifyRequired = await getVerifyRequired()
+  const touches = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb
+      .from("campaign_contacts")
+      .select("id, email, alt_emails, phone, alt_phones, relationship_id, status, touch_number, verified_at, verify_result, verify_accept_all")
+      .eq("status", "active").not("email", "is", null).order("id", { ascending: true }).range(from, from + 999)
+    if (error) throw new Error(`round contacts fetch: ${error.message}`)
+    for (const c of data ?? []) {
+      if (isSuppressed(c, sets) || laneOf(c, lanes).lane !== "cold") continue
+      // Not yet verified (or stale) still counts: the morning pass will check it. A known-bad address does not.
+      const elig = isDraftEligible(c, { required: verifyRequired })
+      if (!elig.eligible && !/^unverified|^verified \d+ days ago/.test(elig.why)) continue
+      touches.push(c.touch_number)
+    }
+    if (!data || data.length < 1000) break
+  }
+  const counts = roundCounts(touches, COLD_TOUCHES)
+  const due = roundAlerts(counts, row.value, { coldTouches: COLD_TOUCHES })
+  log(`round pass: round ${row.value.number ?? 1} — ${counts.waitingFirst} waiting for #1, ${counts.between} between, ${counts.finished} finished (of ${counts.total})${due.length ? ` → alerts: ${due.map((d) => d.key).join(", ")}` : ""}`)
+  if (dryRun) { for (const d of due) log(`would telegram: ${d.text}`); return }
+  for (const d of due) await telegram(d.text)
+  if (due.length) {
+    const next = { number: 1, started_at: null, ...row.value, alerts: { ...(row.value.alerts ?? {}), ...Object.fromEntries(due.map((d) => [d.key, today])) } }
+    const { error } = await sb.from("campaign_settings").upsert({ key: COLD_ROUND_KEY, value: next, updated_at: new Date().toISOString() })
+    if (error) throw new Error(`round state save: ${error.message}`)
+  }
+  fs.writeFileSync(ROUND_STATE, JSON.stringify({ last: today }))
 }
 
 // ---------- SEND pass ----------
@@ -862,8 +926,8 @@ async function sendPass() {
   // logged in the brief). The opt-out line in every signature stays.
   // Weekend is a hard guard for everyone (Ryan: M-F only), --now excepted.
   const weekday = laWeekdayNow()
-  if (!nowOverride && (weekday === "Sat" || weekday === "Sun")) {
-    log(`weekend (${weekday}) — sends hold until Monday 9:00a PT`)
+  if (!nowOverride && !isSendDay(weekday)) {
+    log(`not a send day (${weekday}) — sends hold until the next send day`)
     return
   }
   // The 9:00-16:30 window applies to UNSCHEDULED approvals only. A row with
@@ -952,6 +1016,7 @@ async function sendPass() {
   if ([...budgets.values()].every((b) => b <= 0)) { log("every sender is paused or out of budget — nothing to send"); return }
 
   const sets = await fetchSuppressionSets()
+  const lanes = await fetchLaneIndex(sb)
   // Free DNS backstop (Task 4): MX / A for the recipient domain, cached per
   // domain per PT day; no_mx fails the row and suppresses the contact. A
   // 2 s timeout or resolver trouble is a pass — never block on DNS latency.
@@ -968,7 +1033,7 @@ async function sendPass() {
     if ((budgets.get(sender.email) ?? 0) <= 0) continue
     const { data: contact, error: cErr } = await sb
       .from("campaign_contacts")
-      .select("id, name, first_name, email, phone, status, touch_number, gmail_thread_id")
+      .select("id, name, first_name, email, alt_emails, phone, alt_phones, relationship_id, status, touch_number, gmail_thread_id")
       .eq("id", row.contact_id)
       .single()
     if (cErr || !contact) {
@@ -980,6 +1045,14 @@ async function sendPass() {
     if (contact.status !== "active" || isSuppressed(contact, sets)) {
       if (!dryRun) await sb.from("campaign_sends").update({ status: "skipped", error: `contact ${contact.status}${isSuppressed(contact, sets) ? " + suppressed" : ""} at send time` }).eq("id", row.id)
       log(`skipped ${contact.email}: ${contact.status}/suppression at send time`)
+      continue
+    }
+    // The card decides, re-checked at send time: a card sorted to A/B/C, let
+    // go or do-not-contact after this row was queued stops it here.
+    const lane = laneOf(contact, lanes)
+    if (lane.lane !== "cold") {
+      if (!dryRun) await sb.from("campaign_sends").update({ status: "skipped", error: `card: ${lane.why}` }).eq("id", row.id)
+      log(`skipped ${contact.email}: card says ${lane.why}`)
       continue
     }
     const dnsCheck = await checkRecipientDomain(contact.email, { cache: dnsCache, persist: !dryRun })
@@ -1122,7 +1195,7 @@ function verifyRanToday() {
 async function fetchVerifyPool({ horizonDays = null, domains = null } = {}) {
   const out = []
   for (let from = 0; ; from += 1000) {
-    let q = sb.from("campaign_contacts").select("id, name, email, status, touch_number, next_touch_at, verified_at, verify_result, verify_reason, verify_accept_all").eq("status", "active").not("email", "is", null)
+    let q = sb.from("campaign_contacts").select("id, name, email, alt_emails, phone, alt_phones, relationship_id, status, touch_number, next_touch_at, verified_at, verify_result, verify_reason, verify_accept_all").eq("status", "active").not("email", "is", null)
     if (horizonDays !== null) q = q.lte("next_touch_at", new Date(Date.now() + horizonDays * 86_400_000).toISOString())
     if (domains?.length) q = q.or(domains.map((d) => `email.ilike.%@${d}`).join(","))
     const { data, error } = await q.order("next_touch_at", { ascending: true }).order("id", { ascending: true }).range(from, from + 999)
@@ -1166,14 +1239,17 @@ async function verifyPass() {
   if (!verifyAll) {
     const wd = laWeekdayNow()
     if (!args.includes("--verify-now")) {
-      if (wd === "Sat" || wd === "Sun") return
+      if (!isSendDay(wd)) return
       if (laHourNow() >= MINT_HOUR) { log("verify: after the mint hour — the morning pass waits for tomorrow"); return }
       if (verifyRanToday()) return
     }
   }
   const sets = await fetchSuppressionSets()
   const pool = await fetchVerifyPool({ horizonDays: verifyAll ? null : 7 })
-  let candidates = selectVerifyCandidates(pool, { all: verifyAll, suppressedEmails: sets.emails })
+  // Only people the campaign may actually email get checked (2026-12-06):
+  // no verifier credits spent on do-not-contact, let-go, A/B or warm cards.
+  const verifyLanes = await fetchLaneIndex(sb)
+  let candidates = selectVerifyCandidates(pool, { all: verifyAll, suppressedEmails: sets.emails }).filter((c) => laneOf(c, verifyLanes).lane === "cold")
   const cap = verifyAll ? (limit ?? Infinity) : Math.min(VERIFY_DAILY_MAX, limit ?? Infinity)
   const deferred = Math.max(0, candidates.length - (Number.isFinite(cap) ? cap : candidates.length))
   if (Number.isFinite(cap)) candidates = candidates.slice(0, cap)
@@ -1695,7 +1771,7 @@ async function healthPass() {
   const rehearsal = dryRun && forced
   if (dryRun && !rehearsal) return
   const wd = laWeekdayNow()
-  if (!forced && (wd === "Sat" || wd === "Sun")) return
+  if (!forced && !isSendDay(wd)) return
   const now = new Date()
   const minutes = laHourNow() * 60 + Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", minute: "numeric" }).format(now))
   if (!forced && minutes < 17 * 60 + 15) return
@@ -1946,6 +2022,7 @@ const manualOnly = judgeOnly || verifyOnly
 if (rampOk && !digestOnly && !judgeOnly && (verifyOnly || doDraft)) await runPass("verify", verifyPass)
 if (rampOk && !digestOnly && !manualOnly && doDraft) await runPass("draft", draftPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("send", sendPass)
+if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("round", roundPass)
 if (!manualOnly) await runPass("digest", digestPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("canary", canaryPass)
 if (rampOk && !digestOnly && !verifyOnly) await runPass("judge", judgePass)

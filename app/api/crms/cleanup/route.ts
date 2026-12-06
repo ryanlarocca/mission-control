@@ -133,6 +133,9 @@ export async function POST(request: Request) {
         .update({
           ladder,
           ladder_at: ladder ? new Date().toISOString() : null,
+          // The tier letter follows the ladder (2026-12-06) so the tab's badge,
+          // queue and cadence all read the same rung.
+          ...(ladder ? { tier: ladder } : {}),
           // Choosing a contact rung (A–D) un-blocks a do-not-contact card;
           // let go (E) and clearing leave the status alone.
           ...(ladder && ladder !== "E" ? { status: "active", cleanup_verdict: null } : {}),

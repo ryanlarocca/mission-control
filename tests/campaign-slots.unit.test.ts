@@ -38,8 +38,9 @@ describe("Task 8 — respread late approvals", () => {
       expect(p.minute).toBeLessThanOrEqual(16 * 60 + 59)
     }
     const fri = ptOf(respreadSlot(lateFriday)!)
-    expect(fri.day).toBe("2026-10-19") // Monday
-    expect(fri.weekday).toBe("Mon")
+    // Seven days a week since 2026-12-06: Friday night's approval lands on Saturday, not Monday.
+    expect(fri.day).toBe("2026-10-17")
+    expect(fri.weekday).toBe("Sat")
   })
 
   it("the morning safety net spreads stale rows over the rest of today's window, never a 7:00–7:20 burst", () => {
@@ -72,6 +73,6 @@ describe("Task 8 — respread late approvals", () => {
     // the experiment slot (next weekday) is never stale, so the approve paths leave it alone
     const exp = randomSendSlot(lateTuesday)!
     expect(ensureFreshSlot(exp, lateTuesday)).toBe(exp)
-    expect(ptOf(nextWeekdaySlot(lateFriday)).weekday).toBe("Mon")
+    expect(ptOf(nextWeekdaySlot(lateFriday)).weekday).toBe("Sat") // weekends are send days since 2026-12-06
   })
 })

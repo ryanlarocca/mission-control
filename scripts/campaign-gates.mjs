@@ -211,6 +211,14 @@ export function withCanary2Reminder(state, supply, now = new Date()) {
 // next weekday's 7:00a–4:59p. Used by every approve path and as a safety
 // net at the top of sendPass.
 const PT = "America/Los_Angeles"
+// Seven days a week since 2026-12-06 (Ryan: "No more weekends off… if the
+// email is due, it gets sent"). Flip to false to go back to Mon-Fri; every
+// weekend rule in the engine and in this file reads isSendDay().
+export const SEND_WEEKENDS = true
+/** Is this PT weekday ("Mon".."Sun") a send day? */
+export function isSendDay(weekdayShort) {
+  return SEND_WEEKENDS || (weekdayShort !== "Sat" && weekdayShort !== "Sun")
+}
 export const SEND_WINDOW = { startHour: 7, endHour: 17 } // keep in sync with WINDOW in campaign-engine.mjs
 
 function ptParts(date) {
@@ -241,11 +249,11 @@ export function isStaleSlot(scheduledFor, now = new Date()) {
   return Number.isFinite(t) && t < new Date(windowStartIso(now)).getTime()
 }
 
-/** Random minute in the NEXT weekday's window (the send-time experiment slot). */
+/** Random minute in the NEXT send day's window (the send-time experiment slot). The name is historical: every day is a send day since 2026-12-06. */
 export function nextWeekdaySlot(now = new Date(), rng = Math.random) {
   for (let add = 1; add <= 4; add++) {
     const p = ptParts(new Date(now.getTime() + add * 86_400_000))
-    if (p.weekday === "Sat" || p.weekday === "Sun") continue
+    if (!isSendDay(p.weekday)) continue
     const minuteOfDay = SEND_WINDOW.startHour * 60 + Math.floor(rng() * (SEND_WINDOW.endHour - SEND_WINDOW.startHour) * 60)
     return ptSlotToUtcIso(p.y, p.m, p.d, Math.floor(minuteOfDay / 60), minuteOfDay % 60)
   }
@@ -257,7 +265,7 @@ export function respreadSlot(now = new Date(), rng = Math.random) {
   const p = ptParts(now)
   const end = SEND_WINDOW.endHour * 60 - 1 // 16:59
   const minuteNow = p.hour * 60 + p.minute
-  if (p.weekday !== "Sat" && p.weekday !== "Sun" && minuteNow < end) {
+  if (isSendDay(p.weekday) && minuteNow < end) {
     const start = Math.max(SEND_WINDOW.startHour * 60, minuteNow + 1)
     const minute = start + Math.floor(rng() * (end - start + 1))
     return ptSlotToUtcIso(p.y, p.m, p.d, Math.floor(minute / 60), minute % 60)

@@ -106,10 +106,10 @@ const AGENTS_LINE_DISPLAY = "(650) 910-4007"
  * /email-campaign regenerate buttons (lib/campaignRegenerate.ts).
  */
 export const LIVE_PITCH_VARIANT = "D"
+// The two subjects that drew replies (Ryan 2026-12-06: keep the winners,
+// drop "quick question" and "cash buyer for rough listings").
 export const T1_SUBJECT_POOL = [
   "Buying in the South Bay again",
-  "quick question",
-  "cash buyer for rough listings",
   "anything stuck on your desk?",
 ]
 /** Deterministic per contact so a regenerate keeps the same subject. */
@@ -124,10 +124,14 @@ export function pickSubject(contactId, pool = T1_SUBJECT_POOL) {
  * @param {{ subject: string, body: string } | null | undefined} template  campaign_templates row for touch 1
  * @param {string} contactId
  */
-export function livePitchVariant(template, contactId) {
+export function livePitchVariant(template, contactId, touch = 1) {
   if (!template?.body) return null
   const body = template.body.replace(/^\s*(Hi|Hey|Hello)\s+\{\{first_name\}\},\s*/i, "Hi {{first_name}},\n\n")
-  return { variant: LIVE_PITCH_VARIANT, touch_number: 1, subject: pickSubject(contactId), body, personalize: true }
+  // Email #1 draws its subject from the pool; later emails use their own
+  // template's subject (2026-12-06: every cold email is composed per person).
+  const subject = touch === 1 ? pickSubject(contactId) : String(template.subject ?? "").trim()
+  if (!subject) return null
+  return { variant: LIVE_PITCH_VARIANT, touch_number: touch, subject, body, personalize: true }
 }
 
 export function makeSignature() {

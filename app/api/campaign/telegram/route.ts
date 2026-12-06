@@ -58,6 +58,7 @@ import { cycleRegistryOn, parseOwnCommand, runOwnCommand, type OwnCommand } from
 import { startLeadCall } from "@/lib/leadCall"
 import { LEAD_CALL_CB_PREFIX } from "@/lib/websiteLead"
 import { DEAL_CB_PREFIX } from "@/lib/dealTracker"
+import { LADDER_CB_PREFIX, LADDER_LABEL, ladderButtons, parseLadderCallback, setLadder } from "@/lib/agentLadder"
 import { handleDealCallback, handleDealDraftReply } from "@/lib/dealTrackerTelegram"
 
 // Dedicated campaign-bot webhook — the ZERO-TOKEN action path (2026-07-23,
@@ -603,6 +604,17 @@ export async function POST(request: Request) {
     // ✅ Send nudge · Pause 30 days · Pass · I'll call. A send can take ~35 s
     // (the Mac mini's iMessage → SMS fallback), so the work runs in waitUntil;
     // handleDealCallback answers the tap first.
+    // Ladder buttons on an agent alert (2026-12-06): A · B · C warm · Let go.
+    // One tap moves the card; the buttons stay so he can change his mind.
+    if (cb.data.startsWith(LADDER_CB_PREFIX)) {
+      const pick = parseLadderCallback(cb.data)
+      const out = pick ? await setLadder(getLeadsClient(), pick.id, pick.ladder) : { ok: false, error: "bad button" }
+      await tg("answerCallbackQuery", { callback_query_id: cb.id, text: out.ok && pick ? `${out.name ?? "Card"} → ${LADDER_LABEL[pick.ladder]}` : `Didn't save: ${out.error ?? "unknown"}`, show_alert: !out.ok })
+      if (out.ok && pick && typeof chatId === "number" && cb.message?.message_id) {
+        await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: cb.message.message_id, reply_markup: { inline_keyboard: [ladderButtons(pick.id, pick.ladder).map((b) => ({ text: b.text, callback_data: b.data }))] } })
+      }
+      return NextResponse.json({ ok: true })
+    }
     if (cb.data.startsWith(DEAL_CB_PREFIX)) {
       waitUntil(handleDealCallback(cb).catch((e) => console.error("[campaign-tg] deal callback failed:", e instanceof Error ? e.message : String(e))))
       return NextResponse.json({ ok: true })
