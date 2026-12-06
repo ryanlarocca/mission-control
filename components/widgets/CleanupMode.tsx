@@ -1,45 +1,40 @@
 "use client"
 
 import { useState, useEffect, useMemo } from "react"
-import { Loader2, User, UserCheck, Wrench, TrendingUp, Home, Building2, Banknote } from "lucide-react"
+import { Loader2, User, UserCheck, Wrench, TrendingUp, Home, Building2, Banknote, Mail, Phone, Search } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
-// Cleanup mode — bulk triage of the full Book of Business. One row per
-// contact with a one-tap Keep / Vague / Never verdict that saves instantly
-// (POST /api/crms/cleanup). Rows are served worst-avoided-first: contacts
-// Ryan keeps skipping or pseudo-completing ("Mark Done" with no message)
-// float to the top. Tapping an active verdict again undoes it.
+// Cleanup = the ladder sorter (2026-12-05). Ryan goes through his contacts
+// (agents first) and gives each one a rung with one tap, saved instantly
+// (POST /api/crms/cleanup { id, ladder }):
+//   A = call/text about monthly     B = call/text about every 60 days
+//   C = warm email                  D = cold email
+//   E = let go (off every list)     DNC = do not contact (existing status)
+// The pick is recorded only — the daily queue still runs on the old tier.
+// Tapping the active button again clears it.
 
 type ContactType = "Agent" | "Personal" | "Vendor" | "PM" | "Investor" | "PrivateMoney" | "Seller"
-type Verdict = "keep" | "vague" | "never"
+type Rung = "A" | "B" | "C" | "D" | "E"
+type ReachFilter = "all" | "email" | "phoneOnly"
 
 interface CleanupContact {
   id: string
   name: string
   phone: string
+  email: string | null
   tier: string
   type: ContactType
   lastContact: string
+  notes: string
   dnc: boolean
-  cleanupVerdict: Verdict | null
-  skips: number
-  manualDones: number
-  avoidance: number
+  ladder: Rung | null
 }
 
 const ALL_TYPES: ContactType[] = ["Agent", "Vendor", "Personal", "PM", "Investor", "PrivateMoney"]
 
 const TYPE_LABEL: Record<ContactType, string> = {
-  Agent: "Agent", Personal: "Personal", Vendor: "Vendor",
-  PM: "PM", Investor: "Investor", PrivateMoney: "Private Money", Seller: "Seller",
-}
-
-const tierStyle: Record<string, string> = {
-  A: "bg-amber-500/20 text-amber-400 border-amber-500/30",
-  B: "bg-blue-500/20 text-blue-400 border-blue-500/30",
-  C: "bg-zinc-500/20 text-zinc-400 border-zinc-500/30",
-  D: "bg-purple-500/20 text-purple-400 border-purple-500/30",
-  E: "bg-zinc-700/20 text-zinc-600 border-zinc-700/30",
+  Agent: "Agents", Personal: "Personal", Vendor: "Vendors",
+  PM: "PMs", Investor: "Investors", PrivateMoney: "Private Money", Seller: "Sellers",
 }
 
 const categoryColor: Record<ContactType, string> = {
@@ -52,31 +47,41 @@ const categoryIcon: Record<ContactType, LucideIcon> = {
   PrivateMoney: Banknote, Seller: Home, PM: Building2,
 }
 
-const VERDICT_BUTTON: Record<Verdict, { label: string; active: string }> = {
-  keep:  { label: "Keep",  active: "bg-emerald-500/15 border-emerald-500/40 text-emerald-400" },
-  vague: { label: "Vague", active: "bg-purple-500/15 border-purple-500/40 text-purple-400" },
-  never: { label: "Never", active: "bg-red-500/15 border-red-500/40 text-red-400" },
-}
+const RUNGS: { key: Rung; label: string; hint: string; active: string }[] = [
+  { key: "A", label: "A",      hint: "monthly",    active: "bg-amber-500/15 border-amber-500/40 text-amber-400" },
+  { key: "B", label: "B",      hint: "60 days",    active: "bg-blue-500/15 border-blue-500/40 text-blue-400" },
+  { key: "C", label: "C",      hint: "warm",      active: "bg-emerald-500/15 border-emerald-500/40 text-emerald-400" },
+  { key: "D", label: "D",      hint: "cold",      active: "bg-purple-500/15 border-purple-500/40 text-purple-400" },
+  { key: "E", label: "Let go", hint: "out",  active: "bg-zinc-500/20 border-zinc-500/50 text-zinc-300" },
+]
 
+const DNC_ACTIVE = "bg-red-500/15 border-red-500/40 text-red-400"
+const IDLE = "border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
 const PAGE_SIZE = 150
 
 function coerceType(t: unknown): ContactType {
   return ALL_TYPES.includes(t as ContactType) ? (t as ContactType) : "Agent"
 }
 
+const hasEmail = (c: CleanupContact) => !!(c.email && c.email.trim())
+const hasPhone = (c: CleanupContact) => c.phone.length === 10
+const isSorted = (c: CleanupContact) => !!c.ladder || c.dnc
+
 export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
   const [contacts, setContacts] = useState<CleanupContact[]>([])
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState<string | null>(null)
   const [savingIds, setSavingIds] = useState<Set<string>>(new Set())
-  const [typeFilter, setTypeFilter] = useState<ContactType | "All">("All")
-  const [hideReviewed, setHideReviewed] = useState(true)
+  const [typeFilter, setTypeFilter] = useState<ContactType | "All">("Agent")
+  const [reach, setReach] = useState<ReachFilter>("all")
+  const [rungFilter, setRungFilter] = useState<Rung | "DNC" | null>(null)
+  const [query, setQuery] = useState("")
+  const [hideSorted, setHideSorted] = useState(true)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
-  // Ids that were already reviewed when the list loaded. "Hide reviewed"
-  // filters on THIS set, not the live verdict, so a row tapped during the
-  // session stays visible (mis-taps stay fixable) while prior sessions'
-  // rows are hidden by default.
-  const [reviewedAtLoad, setReviewedAtLoad] = useState<Set<string>>(new Set())
+  // Ids already sorted when the list loaded. "Hide sorted" filters on THIS
+  // set, not the live pick, so a row tapped during the session stays visible
+  // (mis-taps stay fixable) while earlier sessions' rows are hidden.
+  const [sortedAtLoad, setSortedAtLoad] = useState<Set<string>>(new Set())
 
   useEffect(() => { load() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -90,66 +95,94 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
       const loaded = (data.contacts || []).map((c: CleanupContact & { category?: string }) => ({
         ...c,
         type: coerceType(c.type ?? c.category),
+        phone: c.phone ?? "",
+        notes: c.notes ?? "",
+        ladder: c.ladder ?? null,
       })) as CleanupContact[]
       setContacts(loaded)
-      setReviewedAtLoad(new Set(loaded.filter(c => c.cleanupVerdict).map(c => c.id)))
+      setSortedAtLoad(new Set(loaded.filter(isSorted).map(c => c.id)))
       setVisibleCount(PAGE_SIZE)
     } catch {
-      setError("Could not load the cleanup list — check the database connection.")
+      setError("Could not load the list — check the database connection.")
     } finally {
       setLoading(false)
     }
   }
 
-  // Tapping the current verdict again = undo; anything else sets that verdict.
-  async function handleVerdict(contact: CleanupContact, tapped: Verdict) {
+  async function save(contact: CleanupContact, next: CleanupContact, body: Record<string, unknown>) {
     if (savingIds.has(contact.id)) return
-    const verdict = contact.cleanupVerdict === tapped ? "undo" : tapped
-    const prev = contact
-
     setSavingIds(s => new Set(s).add(contact.id))
-    setContacts(cs => cs.map(c =>
-      c.id === contact.id
-        ? {
-            ...c,
-            cleanupVerdict: verdict === "undo" ? null : tapped,
-            dnc: verdict === "never",
-            tier: verdict === "vague" ? "D" : c.tier,
-          }
-        : c
-    ))
-
+    setContacts(cs => cs.map(c => (c.id === contact.id ? next : c)))
     try {
       const res = await fetch("/api/crms/cleanup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: contact.id, verdict }),
+        body: JSON.stringify({ id: contact.id, ...body }),
       })
       if (!res.ok) throw new Error()
     } catch {
-      setContacts(cs => cs.map(c => (c.id === contact.id ? prev : c)))
+      setContacts(cs => cs.map(c => (c.id === contact.id ? contact : c)))
       onToast(`Couldn't save ${contact.name} — try again`)
     } finally {
       setSavingIds(s => { const n = new Set(s); n.delete(contact.id); return n })
     }
   }
 
-  const reviewed = useMemo(() => contacts.filter(c => c.cleanupVerdict).length, [contacts])
+  // Tapping the current rung again clears it. A–D on a do-not-contact card
+  // brings it back (the server does the same).
+  function handleRung(c: CleanupContact, rung: Rung) {
+    const ladder = c.ladder === rung ? null : rung
+    save(c, { ...c, ladder, dnc: ladder && ladder !== "E" ? false : c.dnc }, { ladder })
+  }
 
-  const filtered = useMemo(() => contacts.filter(c => {
-    if (typeFilter !== "All" && c.type !== typeFilter) return false
-    if (hideReviewed && reviewedAtLoad.has(c.id)) return false
-    return true
-  }), [contacts, typeFilter, hideReviewed, reviewedAtLoad])
+  // DNC on = do not contact, no rung. DNC off = back to active, unsorted.
+  function handleDnc(c: CleanupContact) {
+    if (c.dnc) save(c, { ...c, dnc: false }, { verdict: "undo" })
+    else save(c, { ...c, dnc: true, ladder: null }, { verdict: "never" })
+  }
+
+  const inType = useMemo(
+    () => contacts.filter(c => typeFilter === "All" || c.type === typeFilter),
+    [contacts, typeFilter],
+  )
+
+  const counts = useMemo(() => {
+    const n = { total: inType.length, email: 0, phoneOnly: 0, unsorted: 0, dnc: 0, cNoEmail: 0, A: 0, B: 0, C: 0, D: 0, E: 0 }
+    for (const c of inType) {
+      if (hasEmail(c)) n.email++
+      else if (hasPhone(c)) n.phoneOnly++
+      if (c.dnc) n.dnc++
+      else if (c.ladder) {
+        n[c.ladder]++
+        if (c.ladder === "C" && !hasEmail(c)) n.cNoEmail++
+      } else n.unsorted++
+    }
+    return n
+  }, [inType])
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return inType.filter(c => {
+      if (reach === "email" && !hasEmail(c)) return false
+      if (reach === "phoneOnly" && (hasEmail(c) || !hasPhone(c))) return false
+      if (q) return c.name.toLowerCase().includes(q) // search looks at everyone, sorted or not
+      if (rungFilter) return rungFilter === "DNC" ? c.dnc : !c.dnc && c.ladder === rungFilter
+      if (hideSorted && sortedAtLoad.has(c.id)) return false
+      return true
+    })
+  }, [inType, reach, query, rungFilter, hideSorted, sortedAtLoad])
 
   const visible = filtered.slice(0, visibleCount)
-  const progressPct = contacts.length > 0 ? Math.round((reviewed / contacts.length) * 100) : 0
+  const sorted = counts.total - counts.unsorted
+  const progressPct = counts.total > 0 ? Math.round((sorted / counts.total) * 100) : 0
+  // What the phone list costs: A about monthly, B about every 60 days.
+  const callsPerWeek = Math.round((counts.A / 4.3 + counts.B / 8.6) * 10) / 10
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 gap-2">
         <Loader2 className="w-4 h-4 text-zinc-500 animate-spin" />
-        <span className="text-sm text-zinc-500">Loading full book…</span>
+        <span className="text-sm text-zinc-500">Loading everyone…</span>
       </div>
     )
   }
@@ -163,107 +196,148 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
     )
   }
 
+  const chip = (on: boolean) =>
+    `text-xs px-2.5 py-1.5 rounded border transition-colors ${
+      on ? "bg-zinc-800 border-zinc-600 text-zinc-200" : "border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
+    }`
+
+  const tally: { key: Rung | "DNC"; label: string; n: number }[] = [
+    { key: "A", label: "A", n: counts.A },
+    { key: "B", label: "B", n: counts.B },
+    { key: "C", label: "C", n: counts.C },
+    { key: "D", label: "D", n: counts.D },
+    { key: "E", label: "Let go", n: counts.E },
+    { key: "DNC", label: "DNC", n: counts.dnc },
+  ]
+
   return (
     <div className="space-y-3">
 
-      {/* Progress */}
+      {/* Inventory + progress */}
       <div className="bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2.5 space-y-2">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-zinc-300 font-medium">{reviewed} reviewed</span>
-          <span className="text-zinc-500">{contacts.length - reviewed} to go</span>
+        <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
+          <span className="text-zinc-300 font-medium">
+            {counts.total} {typeFilter === "All" ? "people" : TYPE_LABEL[typeFilter].toLowerCase()}
+            <span className="text-zinc-500 font-normal"> · {counts.email} with email · {counts.phoneOnly} phone only</span>
+          </span>
+          <span className="text-zinc-500">{sorted} sorted · {counts.unsorted} to go</span>
         </div>
         <div className="h-1.5 bg-zinc-800 rounded overflow-hidden">
           <div className="h-full bg-purple-500 transition-all" style={{ width: `${progressPct}%` }} />
         </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {tally.map(t => (
+            <button
+              key={t.key}
+              onClick={() => { setRungFilter(f => (f === t.key ? null : t.key)); setVisibleCount(PAGE_SIZE) }}
+              className={chip(rungFilter === t.key)}
+              title={`Show ${t.label}`}
+            >
+              {t.label} <span className="font-semibold text-zinc-200">{t.n}</span>
+            </button>
+          ))}
+        </div>
         <p className="text-xs text-zinc-600">
-          Sorted by <span className="text-zinc-400 font-medium">avoidance</span> — skips + &ldquo;done&rdquo; clicks with no message sent
+          A + B = about <span className="text-zinc-400 font-medium">{callsPerWeek}</span> calls a week
+          {counts.cNoEmail > 0 && (
+            <> · <span className="text-zinc-400 font-medium">{counts.cNoEmail}</span> on C with no email</>
+          )}
         </p>
       </div>
 
       {/* Filters */}
       <div className="flex items-center gap-1.5 flex-wrap">
-        {(["All", ...ALL_TYPES] as (ContactType | "All")[]).map(t => (
-          <button
-            key={t}
-            onClick={() => { setTypeFilter(t); setVisibleCount(PAGE_SIZE) }}
-            className={`text-xs px-2.5 py-1.5 rounded border transition-colors ${
-              typeFilter === t
-                ? "bg-zinc-800 border-zinc-600 text-zinc-200"
-                : "border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
-            }`}
-          >
+        {(["Agent", "Vendor", "Investor", "PM", "PrivateMoney", "Personal", "All"] as (ContactType | "All")[]).map(t => (
+          <button key={t} onClick={() => { setTypeFilter(t); setVisibleCount(PAGE_SIZE) }} className={chip(typeFilter === t)}>
             {t === "All" ? "All" : TYPE_LABEL[t]}
           </button>
         ))}
-        <button
-          onClick={() => { setHideReviewed(h => !h); setVisibleCount(PAGE_SIZE) }}
-          className={`ml-auto text-xs px-2.5 py-1.5 rounded border transition-colors ${
-            hideReviewed
-              ? "bg-zinc-800 border-zinc-600 text-zinc-200"
-              : "border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
-          }`}
-        >
-          Hide reviewed
+      </div>
+      <div className="flex items-center gap-1.5 flex-wrap">
+        {([["all", "Everyone"], ["email", "Has email"], ["phoneOnly", "Phone only"]] as [ReachFilter, string][]).map(([k, label]) => (
+          <button key={k} onClick={() => { setReach(k); setVisibleCount(PAGE_SIZE) }} className={chip(reach === k)}>
+            {label}
+          </button>
+        ))}
+        <button onClick={() => { setHideSorted(h => !h); setVisibleCount(PAGE_SIZE) }} className={`ml-auto ${chip(hideSorted)}`}>
+          Hide sorted
         </button>
       </div>
+      <div className="relative">
+        <Search className="w-3.5 h-3.5 text-zinc-600 absolute left-2.5 top-1/2 -translate-y-1/2" />
+        <input
+          value={query}
+          onChange={e => { setQuery(e.target.value); setVisibleCount(PAGE_SIZE) }}
+          placeholder="Find someone by name"
+          className="w-full bg-zinc-900 border border-zinc-800 focus:border-zinc-600 outline-none rounded-lg pl-8 pr-3 py-2 text-base md:text-xs text-zinc-200 placeholder:text-zinc-600"
+        />
+      </div>
 
-      {/* Contact rows */}
+      {/* Rows */}
       <div className="bg-zinc-900 border border-zinc-800 rounded-lg divide-y divide-zinc-800/70">
         {visible.length === 0 ? (
           <p className="text-xs text-zinc-600 px-3 py-4">
-            {filtered.length === 0 && contacts.length > 0 ? "Nothing matches this filter" : "No contacts"}
+            {inType.length > 0 ? "Nobody matches — try turning off Hide sorted" : "No contacts"}
           </p>
         ) : (
           visible.map(c => {
             const Icon = categoryIcon[c.type] ?? User
             const saving = savingIds.has(c.id)
+            const email = hasEmail(c)
+            const phone = hasPhone(c)
             return (
-              <div key={c.id} className={`px-3 py-2.5 space-y-2 ${c.dnc ? "opacity-60" : ""}`}>
+              <div key={c.id} className="px-3 py-2.5 space-y-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className={`text-xs font-bold px-1 py-0.5 rounded border leading-none shrink-0 ${tierStyle[c.tier] ?? tierStyle.C}`}>
-                    {c.tier}
-                  </span>
                   <Icon className={`w-3.5 h-3.5 shrink-0 ${categoryColor[c.type] ?? "text-zinc-400"}`} />
-                  <span className={`text-xs font-medium truncate flex-1 min-w-0 ${c.dnc ? "text-zinc-500 line-through" : "text-zinc-200"}`}>
+                  <span className={`text-sm font-medium truncate flex-1 min-w-0 ${c.dnc ? "text-zinc-500" : "text-zinc-100"}`}>
                     {c.name}
                   </span>
-                  {c.skips > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full border shrink-0 bg-yellow-500/10 border-yellow-500/30 text-yellow-400 leading-none">
-                      skipped {c.skips}&times;
-                    </span>
-                  )}
-                  {c.manualDones > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full border shrink-0 bg-sky-500/10 border-sky-500/30 text-sky-400 leading-none">
-                      done, no msg {c.manualDones}&times;
-                    </span>
-                  )}
-                  <span className="text-xs text-zinc-600 shrink-0">{c.lastContact}</span>
+                  <span
+                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full border shrink-0 leading-none ${
+                      email ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "border-zinc-700 text-zinc-600"
+                    }`}
+                  >
+                    <Mail className="w-3 h-3" />{email ? "email" : "no email"}
+                  </span>
+                  <span
+                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full border shrink-0 leading-none ${
+                      phone ? "bg-sky-500/10 border-sky-500/30 text-sky-400" : "border-zinc-700 text-zinc-600"
+                    }`}
+                  >
+                    <Phone className="w-3 h-3" />{phone ? "phone" : "no phone"}
+                  </span>
                 </div>
+                <p className="text-[11px] text-zinc-500">
+                  Last contact: <span className="text-zinc-400">{c.lastContact}</span>
+                  <span className="text-zinc-700"> · </span>old tier {c.tier}
+                  {email && <><span className="text-zinc-700"> · </span><span className="text-zinc-400 break-all">{c.email}</span></>}
+                </p>
+                {c.notes && <p className="text-[11px] text-zinc-500 line-clamp-3 whitespace-pre-line">{c.notes}</p>}
                 <div className="flex gap-1.5">
-                  {(Object.keys(VERDICT_BUTTON) as Verdict[]).map(v => (
+                  {RUNGS.map(r => (
                     <button
-                      key={v}
-                      onClick={() => handleVerdict(c, v)}
+                      key={r.key}
+                      onClick={() => handleRung(c, r.key)}
                       disabled={saving}
-                      className={`flex-1 text-xs font-semibold py-2 rounded border transition-colors disabled:opacity-50 ${
-                        c.cleanupVerdict === v
-                          ? VERDICT_BUTTON[v].active
-                          : "border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
+                      className={`flex-1 min-w-0 py-1.5 rounded border transition-colors disabled:opacity-50 ${
+                        !c.dnc && c.ladder === r.key ? r.active : IDLE
                       }`}
                     >
-                      {VERDICT_BUTTON[v].label}
+                      <span className="block text-xs font-semibold leading-tight">{r.label}</span>
+                      <span className="block text-[9px] leading-tight opacity-80 truncate px-0.5">{r.hint}</span>
                     </button>
                   ))}
+                  <button
+                    onClick={() => handleDnc(c)}
+                    disabled={saving}
+                    className={`shrink-0 px-2 py-1.5 rounded border transition-colors disabled:opacity-50 ${c.dnc ? DNC_ACTIVE : IDLE}`}
+                  >
+                    <span className="block text-xs font-semibold leading-tight">DNC</span>
+                    <span className="block text-[9px] leading-tight opacity-80">never</span>
+                  </button>
                 </div>
-                {c.cleanupVerdict === "never" && (
-                  <p className="text-[11px] text-zinc-600">
-                    <span className="text-red-400 font-medium">Do not contact</span> — out of rotation, kept in search
-                  </p>
-                )}
-                {c.cleanupVerdict === "vague" && (
-                  <p className="text-[11px] text-zinc-600">
-                    <span className="text-purple-400 font-medium">&rarr; Tier D</span> — asleep for a year, then one light reintro
-                  </p>
+                {!c.dnc && c.ladder === "C" && !email && (
+                  <p className="text-[11px] text-amber-400/80">On C with no email — held on a separate list until we decide how to reach them.</p>
                 )}
               </div>
             )
@@ -276,7 +350,7 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
           onClick={() => setVisibleCount(n => n + PAGE_SIZE)}
           className="w-full text-xs text-zinc-400 hover:text-zinc-200 bg-zinc-900 border border-zinc-800 hover:border-zinc-600 rounded-lg py-2.5 transition-colors"
         >
-          Show {Math.min(PAGE_SIZE, filtered.length - visibleCount)} more rows
+          Show {Math.min(PAGE_SIZE, filtered.length - visibleCount)} more
         </button>
       )}
     </div>

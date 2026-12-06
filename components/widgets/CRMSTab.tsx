@@ -1365,7 +1365,7 @@ function CRMSTabInner() {
         <div className="flex items-center gap-3">
           <div>
             <p className="text-sm font-semibold text-zinc-100">Cleanup</p>
-            <p className="text-xs text-zinc-500">Triage the full book — Keep, Vague (→ tier D), or Never (do not contact)</p>
+            <p className="text-xs text-zinc-500">Sort everyone onto a rung: A or B to call, C warm email, D cold email, or let go</p>
           </div>
           <button
             onClick={() => {

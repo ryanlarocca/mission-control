@@ -17,6 +17,10 @@ import type { CleanupVerdict } from "@/lib/relationships"
 //                one-time-triage intent. The clock starts at the verdict.
 //        never = status do_not_contact (out of the queue for good)
 //        undo  = back to active, verdict + snooze cleared (queue Undo toast)
+//        OR a ladder pick (2026-12-05 sorter): { id, ladder: "A".."E" | null }
+//        A/B = phone, C = warm email, D = cold email, E = let go. Recorded
+//        only — the queue still runs on `tier`. A pick on a do-not-contact
+//        card also brings it back to active (Ryan chose a rung for them).
 export const dynamic = "force-dynamic"
 export const revalidate = 0
 
@@ -48,12 +52,34 @@ async function fetchAllTouches(supabase: SupabaseClient): Promise<TouchRow[]> {
   return out
 }
 
+const LADDER = new Set<string>(["A", "B", "C", "D", "E"])
+
+// The ladder columns are read here only (kept out of REL_COLUMNS so nothing
+// else depends on them yet).
+async function fetchLadder(supabase: SupabaseClient): Promise<Map<string, string>> {
+  const PAGE = 1000
+  const out = new Map<string, string>()
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from("relationships")
+      .select("id, ladder")
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1)
+    if (error) throw error
+    const rows = (data ?? []) as { id: string; ladder: string | null }[]
+    for (const r of rows) if (r.ladder && LADDER.has(r.ladder)) out.set(r.id, r.ladder)
+    if (rows.length < PAGE) break
+  }
+  return out
+}
+
 export async function GET() {
   try {
     const supabase = getLeadsClient()
-    const [rows, touches] = await Promise.all([
+    const [rows, touches, ladder] = await Promise.all([
       fetchAllRelationships(supabase),
       fetchAllTouches(supabase),
+      fetchLadder(supabase),
     ])
 
     const skips: Record<string, number> = {}
@@ -72,15 +98,12 @@ export async function GET() {
         const c = toApiContact(row)
         const s = skips[row.id] ?? 0
         const d = manualDones[row.id] ?? 0
-        return { ...c, skips: s, manualDones: d, avoidance: s + d }
+        const last = row.last_contacted_at ? Date.parse(row.last_contacted_at) : 0
+        return { ...c, skips: s, manualDones: d, avoidance: s + d, ladder: ladder.get(row.id) ?? null, lastAt: Number.isFinite(last) ? last : 0 }
       })
-      .sort((a, b) => {
-        const aReviewed = a.cleanupReviewedAt ? 1 : 0
-        const bReviewed = b.cleanupReviewedAt ? 1 : 0
-        if (aReviewed !== bReviewed) return aReviewed - bReviewed // unreviewed first
-        if (b.avoidance !== a.avoidance) return b.avoidance - a.avoidance
-        return b.daysOverdue - a.daysOverdue
-      })
+      // Sorter order: people he talked to most recently first (the ones he
+      // will recognise), never-contacted last, then by name.
+      .sort((a, b) => (b.lastAt - a.lastAt) || a.name.localeCompare(b.name))
 
     const reviewed = contacts.filter(c => c.cleanupReviewedAt).length
     return NextResponse.json({ contacts, total: contacts.length, reviewed })
@@ -94,9 +117,29 @@ const VERDICTS = new Set<string>(["keep", "vague", "never", "undo"])
 
 export async function POST(request: Request) {
   try {
-    const { id, verdict } = await request.json()
+    const body = await request.json()
+    const { id, verdict } = body
     if (!id || typeof id !== "string") {
       return NextResponse.json({ error: "id required" }, { status: 400 })
+    }
+    if ("ladder" in body) {
+      const ladder = body.ladder
+      if (ladder !== null && !(typeof ladder === "string" && LADDER.has(ladder))) {
+        return NextResponse.json({ error: "ladder must be A, B, C, D, E or null" }, { status: 400 })
+      }
+      const supabase = getLeadsClient()
+      const { error } = await supabase
+        .from("relationships")
+        .update({
+          ladder,
+          ladder_at: ladder ? new Date().toISOString() : null,
+          // Choosing a contact rung (A–D) un-blocks a do-not-contact card;
+          // let go (E) and clearing leave the status alone.
+          ...(ladder && ladder !== "E" ? { status: "active", cleanup_verdict: null } : {}),
+        })
+        .eq("id", id)
+      if (error) throw error
+      return NextResponse.json({ ok: true, ladder })
     }
     if (typeof verdict !== "string" || !VERDICTS.has(verdict)) {
       return NextResponse.json({ error: "verdict must be keep, vague, never, or undo" }, { status: 400 })
@@ -112,6 +155,8 @@ export async function POST(request: Request) {
             ...(verdict === "vague"
               ? { tier: "D", snooze_until: new Date(Date.now() + 365 * 86400000).toISOString() }
               : {}),
+            // Do-not-contact has no rung.
+            ...(verdict === "never" ? { ladder: null, ladder_at: null } : {}),
           }
 
     const supabase = getLeadsClient()
