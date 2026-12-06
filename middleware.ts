@@ -19,6 +19,10 @@ const PUBLIC_PATHS = [
   // The inbox agent (Mac mini) posts ryan@ email with Relationships contacts
   // so their cards learn about it; same shared-secret header as drip-draft.
   "/api/crms/email-sync",
+  // The campaign engine (Mac mini) sends due warm texts through this route;
+  // same shared-secret header as drip-draft. /api/crms/warm-texts itself
+  // (the Text round screen) stays behind the session cookie.
+  "/api/crms/warm-texts/tick",
   // …and ryan@ email with leads, so the lead card learns about it (2026-11-17);
   // same shared-secret header.
   "/api/leads/email-sync",
