@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react"
 import { Loader2, Check, SkipForward, RefreshCw, Send, Phone, Building2, ChevronDown, ChevronRight, AlertTriangle } from "lucide-react"
-import { spreadSends, scheduleDays, type WarmRoute, type WarmStatus } from "@/lib/warmTexts"
+import { spreadSends, scheduleDays, isDayString, startOfSendDay, type WarmRoute, type WarmStatus } from "@/lib/warmTexts"
 
 // Text round (agent funnel phase 5, 2026-12-06): agents on ladder C with no
 // email get one text about every 4 months. All of this round's drafts on one
@@ -38,6 +38,17 @@ interface RoundData {
   letGo: { id: string; name: string; lastTexts: string[] }[]
   waitingToBuild: number
   nextDue: string | null
+  /** Today, Pacific ("2026-12-06"): the earliest day sending can start. */
+  today: string
+  /** The day the "start sending on" field opens on. */
+  defaultStart: string
+  /** When the next scheduled text goes out ("Tue Jan 5, 2027, 10:47 AM"), or null. */
+  firstSendLabel: string | null
+}
+
+/** "2027-01-05" → "Tue Jan 5, 2027". */
+function dayLabel(day: string): string {
+  return new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })
 }
 
 const STATUS_LABEL: Record<WarmStatus, string> = {
@@ -69,6 +80,8 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
   const [building, setBuilding] = useState(false)
   const [releasing, setReleasing] = useState(false)
   const [confirmRelease, setConfirmRelease] = useState(false)
+  // The day sending starts; empty until he changes it = the server's default day.
+  const [startOn, setStartOn] = useState("")
   const [openHistory, setOpenHistory] = useState<Set<string>>(new Set())
   const [redraftOpen, setRedraftOpen] = useState<Set<string>>(new Set())
 
@@ -134,7 +147,7 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
     setReleasing(true)
     setConfirmRelease(false)
     try {
-      const out = await post({ action: "release" })
+      const out = await post({ action: "release", startOn: startDay })
       if (out && Array.isArray(out.errors) && out.errors.length) onToast(`Some texts weren't scheduled: ${out.errors.join(" · ")}`)
       await load()
     } finally {
@@ -153,6 +166,8 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
     })
   }
 
+  const startDay = startOn || data?.defaultStart || ""
+  const startOk = isDayString(startDay) && !!data && startDay >= data.today
   const approved = useMemo(() => (data?.rows ?? []).filter((r) => r.status === "approved"), [data])
   // How many days the release will take (the server picks the real times).
   const releaseDays = useMemo(() => {
@@ -161,8 +176,8 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
     const taken = data.rows
       .filter((r) => r.status === "scheduled" && r.sendAt && Date.parse(r.sendAt) > now.getTime())
       .map((r) => ({ route: r.route, sendAt: r.sendAt as string }))
-    return scheduleDays(spreadSends(approved.map((r) => ({ id: r.id, route: r.route })), now, { taken, rand: () => 0.5 }))
-  }, [data, approved])
+    return scheduleDays(spreadSends(approved.map((r) => ({ id: r.id, route: r.route })), now, { taken, rand: () => 0.5, notBefore: startOk ? startOfSendDay(startDay) : null }))
+  }, [data, approved, startDay, startOk])
 
   if (loading) {
     return (
@@ -194,6 +209,7 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
           <span className="text-blue-400">{counts.scheduled} scheduled</span> · <span className="text-emerald-300">{counts.sent} sent</span>
           {counts.failed > 0 && <> · <span className="text-red-400">{counts.failed} did not send</span></>}
         </p>
+        {data.firstSendLabel && <p className="text-xs text-blue-400">Next text goes out {data.firstSendLabel}. Nothing sends before its time.</p>}
       </div>
 
       {nothing && (
@@ -358,10 +374,21 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
       {/* One Release */}
       {approved.length > 0 && (
         <div className="sticky bottom-20 md:bottom-2 bg-zinc-950/95 border border-emerald-500/30 rounded-lg px-3 py-2.5 space-y-2">
+          <label className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+            <span>Start sending on</span>
+            <input
+              type="date"
+              value={startDay}
+              min={data.today}
+              onChange={(e) => { setStartOn(e.target.value); setConfirmRelease(false) }}
+              className="bg-zinc-950 border border-zinc-800 focus:border-zinc-600 rounded px-2 py-1 text-xs text-zinc-200 outline-none"
+            />
+          </label>
+          {!startOk && <p className="text-xs text-amber-400 text-center">Pick today or a later day.</p>}
           {!confirmRelease ? (
             <button
               onClick={() => setConfirmRelease(true)}
-              disabled={releasing}
+              disabled={releasing || !startOk}
               className="w-full flex items-center justify-center gap-2 text-sm font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/40 hover:border-emerald-500/60 disabled:opacity-60 px-3 py-2 rounded"
             >
               {releasing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -370,13 +397,15 @@ export function WarmTextRound({ onToast }: { onToast: (msg: string) => void }) {
           ) : (
             <div className="flex gap-2">
               <button onClick={release} className="flex-1 text-sm font-medium text-emerald-200 bg-emerald-500/20 border border-emerald-500/50 px-3 py-2 rounded">
-                Yes, release {plural(approved.length, "text")}
+                Yes, release {plural(approved.length, "text")}, starting {startOk ? dayLabel(startDay) : ""}
               </button>
               <button onClick={() => setConfirmRelease(false)} className="text-sm text-zinc-400 border border-zinc-700 px-3 py-2 rounded">Cancel</button>
             </div>
           )}
           <p className="text-xs text-zinc-500 text-center">
-            They go out over {plural(releaseDays, "day")}: at most 3 a day from each number, between 9:30 AM and 4:30 PM, the first one at least 20 minutes from now.
+            {startOk
+              ? <>Nothing goes out before <span className="text-zinc-300">{dayLabel(startDay)}</span>. From then they go out over {plural(releaseDays, "day")}: at most 3 a day from each number, between 9:30 AM and 4:30 PM{startDay === data.today ? ", the first one at least 20 minutes from now" : ""}.</>
+              : "Pick the day the texts should start going out."}
           </p>
         </div>
       )}

@@ -812,6 +812,11 @@ async function warmTextPass() {
   for (const s of out.skipped ?? []) log(`warm text to ${s.name} ${dryRun ? "would be skipped" : "skipped"}: ${s.why}`)
   for (const w of out.wouldSend ?? []) log(`would send warm text to ${w.name} (${w.route}): ${w.text}`)
   if (out.note) log(`warm text pass: ${out.note}`)
+  for (const h of out.held ?? []) {
+    const text = `✋ Warm text to <b>${escHtml(h.name)}</b> was held, not sent: you have been in touch with them since you approved it. It is back in Relationships → Text round: read it again, then approve or skip.`
+    if (dryRun) log(`would telegram: ${text.replace(/<[^>]+>/g, "")}`)
+    else await telegram(text)
+  }
   for (const f of out.failed ?? []) {
     const text = `⚠️ Warm text to <b>${escHtml(f.name)}</b> did not send: ${escHtml(f.error)}. It shows as "did not send" in Relationships → Text round; approve it there to try again.`
     if (dryRun) log(`would telegram: ${text.replace(/<[^>]+>/g, "")}`)

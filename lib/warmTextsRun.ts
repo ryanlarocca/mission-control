@@ -15,7 +15,7 @@ import {
   inWarmTextPool, isWarmTextDue, warmTextDueAt, shouldLetGo, letGoMessage, roundKey, chooseRoute,
   spreadSends, scheduleDays, breaksDraftRules, repeatsEarlier, warmTextPrompt, inSendHours,
   roundNudgeDue, roundNudgeText, roundCounts, ptParts, formatPtDate, formatPtDateTime, isTextablePhone, ROUTE_LABEL,
-  STALE_CLAIM_MINUTES, type PoolCard, type WarmRoute, type WarmStatus, type WarmTextLite,
+  STALE_CLAIM_MINUTES, activeRound, defaultStartDay, isDayString, startOfSendDay, contactSince, heldMessage, ptDay, openingOf, type PoolCard, type WarmRoute, type WarmStatus, type WarmTextLite,
 } from "@/lib/warmTexts"
 
 export const TEXT_ROUND_LINK = `${PROD_BASE}/relationships?textround=1`
@@ -115,6 +115,16 @@ async function roundRows(sb: SupabaseClient, round: string): Promise<WarmTextRow
   return (data ?? []) as unknown as WarmTextRow[]
 }
 
+/**
+ * The round being worked on: this month's, unless an earlier round still has
+ * texts approved, scheduled or held (a round released to start on a later day).
+ */
+export async function workingRound(sb: SupabaseClient, now: Date): Promise<string> {
+  const { data, error } = await sb.from("warm_texts").select("round").in("status", ["approved", "scheduled", "failed"])
+  if (error) throw new Error(`open rounds: ${error.message}`)
+  return activeRound(now, Array.from(new Set((data ?? []).map((r) => r.round as string))))
+}
+
 async function getRow(sb: SupabaseClient, id: string): Promise<WarmTextRow | null> {
   const { data, error } = await sb.from("warm_texts").select(ROW_COLS).eq("id", id).maybeSingle()
   if (error) throw new Error(`row: ${error.message}`)
@@ -123,7 +133,7 @@ async function getRow(sb: SupabaseClient, id: string): Promise<WarmTextRow | nul
 
 // ─── GET: the current round ─────────────────────────────────────────────────
 export async function getRound(sb: SupabaseClient, now = new Date()) {
-  const round = roundKey(now)
+  const round = await workingRound(sb, now)
   const [rows, pool] = await Promise.all([roundRows(sb, round), loadPool(sb, now)])
   const names = new Map<string, Card>()
   const missing = rows.map((r) => r.relationship_id).filter((id) => !pool.some((p) => p.card.id === id))
@@ -174,11 +184,18 @@ export async function getRound(sb: SupabaseClient, now = new Date()) {
     letGo,
     waitingToBuild: waiting,
     nextDue: upcoming ? formatPtDate(upcoming) : null,
+    // The Release date field: the day sending starts (never earlier than today).
+    today: ptDay(now),
+    defaultStart: defaultStartDay(now),
+    firstSendLabel: (() => {
+      const next = rows.filter((r) => r.status === "scheduled" && r.send_at).map((r) => r.send_at as string).sort()[0]
+      return next ? formatPtDateTime(next) : null
+    })(),
   }
 }
 
 // ─── Drafting one text ──────────────────────────────────────────────────────
-async function draftFor(card: Card, thread: ThreadMessage[], earlier: string[], note?: string | null): Promise<{ text: string; error: string | null }> {
+async function draftFor(card: Card, thread: ThreadMessage[], earlier: string[], note?: string | null, roundOpenings: readonly string[] = []): Promise<{ text: string; error: string | null }> {
   const everContacted = !!card.last_contacted_at || thread.length > 0
   const body = {
     name: card.name ?? "",
@@ -191,7 +208,7 @@ async function draftFor(card: Card, thread: ThreadMessage[], earlier: string[], 
     familiarity: everContacted ? "Knows" : "Reintro",
   }
   const sentBefore = [...earlier, ...thread.filter((m) => m.fromMe).map((m) => m.text)]
-  let extra = warmTextPrompt({ earlierTexts: earlier, note })
+  let extra = warmTextPrompt({ earlierTexts: earlier, note, roundOpenings })
   for (let attempt = 0; attempt < 2; attempt++) {
     const out = await draftRelationshipMessage(body, { extraPrompt: extra, thread, alwaysUseModel: true, tag: "[warm-texts]" })
     if (out.status !== 200) return { text: "", error: String(out.body.error ?? "the writer could not draft this one") }
@@ -247,9 +264,14 @@ async function mapLimit<T, R>(items: T[], n: number, fn: (t: T) => Promise<R>): 
 // ─── build ──────────────────────────────────────────────────────────────────
 const letGoKey = (round: string) => `warm_text_letgo:${round}`
 
-/** Create this round's drafts for everyone due (idempotent), letting go anyone on the short rope first. */
-export async function buildRound(sb: SupabaseClient, now = new Date()) {
-  const round = roundKey(now)
+/**
+ * Create this round's drafts for everyone due (idempotent), letting go anyone on the short rope first.
+ * dryRun = write the drafts but save nothing, let nobody go, send no Telegram; returns them in `preview`.
+ */
+export async function buildRound(sb: SupabaseClient, now = new Date(), opts: { dryRun?: boolean } = {}) {
+  const dry = opts.dryRun === true
+  const preview: { name: string; route: WarmRoute; historyLines: number; text: string; error: string | null }[] = []
+  const round = await workingRound(sb, now)
   const pool = await loadPool(sb, now)
   const existing = new Set((await roundRows(sb, round)).map((r) => r.relationship_id))
   const due = pool.filter((p) => p.due && !existing.has(p.card.id))
@@ -257,7 +279,7 @@ export async function buildRound(sb: SupabaseClient, now = new Date()) {
   // Short rope: one let-go message per round, on the round's first build that has anyone to let go.
   const letGoNames: string[] = []
   const ropeCards = due.filter((p) => p.letGo)
-  if (ropeCards.length) {
+  if (ropeCards.length && !dry) {
     const { data: marker } = await sb.from("campaign_settings").select("value").eq("key", letGoKey(round)).maybeSingle()
     if (!marker?.value) {
       for (const p of ropeCards) {
@@ -273,10 +295,15 @@ export async function buildRound(sb: SupabaseClient, now = new Date()) {
   }
 
   const toDraft = due.filter((p) => !p.letGo)
-  const results = await mapLimit(toDraft, 3, async (p) => {
+  // How this round's texts open so far (drafts already saved + the ones written in this run),
+  // so a batch doesn't all start with the same line. Two at a time keeps that list meaningful.
+  const openings: string[] = (await roundRows(sb, round)).map((r) => openingOf(r.final_text ?? r.draft ?? "")).filter(Boolean)
+  const results = await mapLimit(toDraft, 2, async (p) => {
     const { thread, route } = await prepare(sb, p.card)
     const earlier = p.texts.filter((t) => t.final_text).map((t) => t.final_text as string)
-    const d = await draftFor(p.card, thread, earlier)
+    const d = await draftFor(p.card, thread, earlier, null, [...openings])
+    if (d.text) openings.push(openingOf(d.text))
+    if (dry) { preview.push({ name: p.card.name ?? "(no name)", route, historyLines: thread.length, text: d.text, error: d.error }); return null }
     const { error } = await sb.from("warm_texts").upsert({
       relationship_id: p.card.id, round, draft: d.text || null, status: "draft", route,
       history: historyOf(thread), error: d.error,
@@ -284,7 +311,7 @@ export async function buildRound(sb: SupabaseClient, now = new Date()) {
     return error ? `${p.card.name ?? p.card.id}: ${error.message}` : null
   })
   const errors = results.filter((x): x is string => !!x)
-  return { round, drafted: toDraft.length - errors.length, letGo: letGoNames, errors }
+  return { round, drafted: dry ? 0 : toDraft.length - errors.length, letGo: letGoNames, errors, ...(dry ? { preview } : {}) }
 }
 
 // ─── Row actions ────────────────────────────────────────────────────────────
@@ -340,9 +367,18 @@ export async function redraftRow(sb: SupabaseClient, id: string, note?: string |
 }
 
 // ─── release ────────────────────────────────────────────────────────────────
-/** Approved → scheduled, spread out. Returns the schedule. Sends nothing. */
-export async function releaseRound(sb: SupabaseClient, now = new Date(), rand: () => number = Math.random) {
-  const round = roundKey(now)
+/**
+ * Approved → scheduled, spread out, starting no earlier than `startOn`
+ * ("2027-01-05", a Pacific day; default = the first-round date until it has
+ * passed, then today). Returns the schedule. Sends nothing.
+ */
+export async function releaseRound(sb: SupabaseClient, opts: { now?: Date; rand?: () => number; startOn?: string | null } = {}) {
+  const now = opts.now ?? new Date()
+  const rand = opts.rand ?? Math.random
+  const startOn = opts.startOn ?? defaultStartDay(now)
+  if (!isDayString(startOn)) return { ok: false as const, error: "Pick the day the texts should start going out." }
+  if (startOn < ptDay(now)) return { ok: false as const, error: "That start day has already passed. Pick today or a later day." }
+  const round = await workingRound(sb, now)
   const rows = await roundRows(sb, round)
   const approved = rows.filter((r) => r.status === "approved" && (r.final_text ?? r.draft ?? "").trim())
   if (!approved.length) return { ok: false as const, error: "Nothing is approved yet." }
@@ -351,6 +387,7 @@ export async function releaseRound(sb: SupabaseClient, now = new Date(), rand: (
   const plan = spreadSends(approved.map((r) => ({ id: r.id, route: r.route })), now, {
     taken: (taken ?? []).filter((t) => t.send_at).map((t) => ({ route: t.route as WarmRoute, sendAt: t.send_at as string })),
     rand,
+    notBefore: startOfSendDay(startOn),
   })
   const byId = new Map(approved.map((r) => [r.id, r]))
   const schedule: { id: string; sendAt: string; label: string }[] = []
@@ -361,7 +398,8 @@ export async function releaseRound(sb: SupabaseClient, now = new Date(), rand: (
     if (res.ok) schedule.push({ id: p.id, sendAt: p.sendAt, label: formatPtDateTime(p.sendAt) })
     else errors.push(res.error)
   }
-  return { ok: true as const, scheduled: schedule.length, days: scheduleDays(schedule), schedule, errors }
+  const firstAt = schedule.map((x) => x.sendAt).sort()[0] ?? null
+  return { ok: true as const, scheduled: schedule.length, days: scheduleDays(schedule), startOn, firstSend: firstAt ? formatPtDateTime(firstAt) : null, schedule, errors }
 }
 
 // ─── tick (the engine) ──────────────────────────────────────────────────────
@@ -369,6 +407,8 @@ export interface TickResult {
   sent: { name: string; route: WarmRoute }[]
   skipped: { name: string; why: string }[]
   failed: { name: string; error: string; alerted: boolean }[]
+  /** Not sent because he has been in touch with them since Release; back on the screen for him. */
+  held: { name: string; why: string }[]
   wouldSend: { name: string; route: WarmRoute; text: string }[]
   nudge: { round: string; due: number; text: string } | null
   note: string
@@ -384,7 +424,7 @@ export interface TickResult {
 export async function tick(sb: SupabaseClient, opts: { now?: Date; dryRun?: boolean } = {}): Promise<TickResult> {
   const now = opts.now ?? new Date()
   const dry = opts.dryRun === true
-  const out: TickResult = { sent: [], skipped: [], failed: [], wouldSend: [], nudge: null, note: "" }
+  const out: TickResult = { sent: [], skipped: [], failed: [], held: [], wouldSend: [], nudge: null, note: "" }
   const nameOf = async (id: string) => (await fetchCard(sb, id))?.name ?? "(no name)"
 
   // A claim that never finished: mark failed, never resend blindly.
@@ -408,7 +448,7 @@ export async function tick(sb: SupabaseClient, opts: { now?: Date; dryRun?: bool
   }
 
   if (ptParts(now).d === 1) {
-    const round = roundKey(now)
+    const round = await workingRound(sb, now)
     const pool = await loadPool(sb, now)
     const dueCount = pool.filter((p) => p.due).length
     const { count, error: cErr } = await sb.from("warm_texts").select("id", { count: "exact", head: true }).eq("round", round)
@@ -418,6 +458,17 @@ export async function tick(sb: SupabaseClient, opts: { now?: Date; dryRun?: bool
     }
   }
   return out
+}
+
+/** The latest contact with the card after its text was released: touch log, the card's last contact, and the live thread when it can be read. */
+async function contactSinceRelease(sb: SupabaseClient, card: Card, row: WarmTextRow): Promise<string | null> {
+  const { data, error } = await sb.from("relationship_touches").select("occurred_at").eq("relationship_id", card.id).gt("occurred_at", row.updated_at).order("occurred_at", { ascending: false }).limit(1)
+  if (error) throw new Error(error.message)
+  let threadAts: string[] = []
+  try {
+    threadAts = (await fetchContactThread(sb, card.phone ?? "", 8000)).map((m) => m.at)
+  } catch { /* the Mac mini can't be read right now: the touch log and the card still count */ }
+  return contactSince(row.updated_at, [...(data ?? []).map((r) => r.occurred_at as string), card.last_contacted_at, ...threadAts])
 }
 
 async function sendOne(sb: SupabaseClient, row: WarmTextRow, now: Date, dry: boolean, out: TickResult) {
@@ -443,6 +494,23 @@ async function sendOne(sb: SupabaseClient, row: WarmTextRow, now: Date, dry: boo
   }
   const text = (row.final_text ?? row.draft ?? "").trim()
   if (!text) return skip("the text was empty")
+
+  // In touch since Release (row.updated_at: a scheduled row is only written by
+  // Release)? A text approved weeks ago must not land on a fresh conversation:
+  // hold it and put it back in front of him.
+  let since: string | null
+  try {
+    since = await contactSinceRelease(sb, card, row)
+  } catch (e) {
+    out.note = `could not check for recent contact, holding: ${e instanceof Error ? e.message : String(e)}`
+    return
+  }
+  if (since) {
+    const why = heldMessage(since)
+    if (!dry) await sb.from("warm_texts").update({ status: "failed", error: why, send_at: null, updated_at: now.toISOString() }).eq("id", row.id).eq("status", "scheduled").is("sent_at", null)
+    out.held.push({ name, why })
+    return
+  }
   if (dry) { out.wouldSend.push({ name, route: row.route, text }); return }
 
   // Claim the row (sent_at stamped) so a second tick or a Skip can't race the send.

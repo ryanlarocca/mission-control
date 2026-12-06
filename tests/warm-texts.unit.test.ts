@@ -3,6 +3,7 @@ import {
   inWarmTextPool, isTextablePhone, warmTextDueAt, isWarmTextDue, lastWarmTextSentAt, roundKey, ptDay, ptParts, ptWallToUtc,
   chooseRoute, spreadSends, scheduleDays, wasAnswered, shouldLetGo, letGoMessage, breaksDraftRules, repeatsEarlier,
   warmTextPrompt, roundNudgeDue, roundNudgeText, roundCounts, inSendHours, formatPtDate,
+  openingOf, activeRound, defaultStartDay, isDayString, startOfSendDay, contactSince, heldMessage, FIRST_ROUND_START,
   PER_DAY_PER_ROUTE, SEND_WINDOW, type PoolCard, type WarmTextLite,
 } from "../lib/warmTexts"
 
@@ -44,11 +45,16 @@ describe("warm texts: who is due", () => {
     expect(warmTextDueAt(card(), [])).toBeNull()
     expect(isWarmTextDue(card(), [], now)).toBe(true)
   })
-  it("120 days after the last contact", () => {
-    const c = card({ last_contacted_at: new Date(now.getTime() - 119 * DAY).toISOString() })
-    expect(isWarmTextDue(c, [], now)).toBe(false)
-    const c2 = card({ last_contacted_at: new Date(now.getTime() - 120 * DAY).toISOString() })
-    expect(isWarmTextDue(c2, [], now)).toBe(true)
+  it("first round: never had a warm text = due now, whatever the last contact date", () => {
+    const c = card({ last_contacted_at: new Date(now.getTime() - 5 * DAY).toISOString() })
+    expect(warmTextDueAt(c, [])).toBeNull()
+    expect(isWarmTextDue(c, [], now)).toBe(true)
+    // drafts, skips and failed sends are not a warm text that went out
+    expect(isWarmTextDue(c, [{ status: "skipped", sent_at: null }, { status: "failed", sent_at: "2027-01-01T00:00:00Z" }, { status: "scheduled", sent_at: null }], now)).toBe(true)
+  })
+  it("after a warm text has gone out: 120 days after it", () => {
+    expect(isWarmTextDue(card(), [sent(new Date(now.getTime() - 119 * DAY).toISOString())], now)).toBe(false)
+    expect(isWarmTextDue(card(), [sent(new Date(now.getTime() - 120 * DAY).toISOString())], now)).toBe(true)
   })
   it("the later of last contact and last warm text wins", () => {
     const c = card({ last_contacted_at: new Date(now.getTime() - 200 * DAY).toISOString() })
@@ -78,6 +84,76 @@ describe("warm texts: Pacific dates and the round key", () => {
   })
   it("dates show the year", () => {
     expect(formatPtDate("2027-02-03T20:00:00Z")).toBe("Feb 3, 2027")
+  })
+})
+
+describe("warm texts: the working round", () => {
+  const jan2 = new Date("2027-01-02T20:00:00Z")
+  it("this month's round when nothing is open", () => {
+    expect(activeRound(jan2, [])).toBe("2027-01")
+  })
+  it("a round released in December to start in January stays the working round while it has open texts", () => {
+    expect(activeRound(jan2, ["2026-12"])).toBe("2026-12")
+    expect(activeRound(new Date("2027-01-20T20:00:00Z"), ["2026-12", "2027-01"])).toBe("2027-01")
+  })
+  it("a forgotten round from months ago, a future round or junk does not hold the screen", () => {
+    expect(activeRound(new Date("2027-04-10T20:00:00Z"), ["2026-12"])).toBe("2027-04")
+    expect(activeRound(jan2, ["2027-03", "nope"])).toBe("2027-01")
+  })
+})
+
+describe("warm texts: the day sending starts", () => {
+  it("defaults to the first-round date until it has passed, then today", () => {
+    expect(FIRST_ROUND_START).toBe("2027-01-05")
+    expect(defaultStartDay(new Date("2026-12-06T22:00:00Z"))).toBe("2027-01-05")
+    expect(defaultStartDay(new Date("2027-01-05T20:00:00Z"))).toBe("2027-01-05")
+    expect(defaultStartDay(new Date("2027-05-03T20:00:00Z"))).toBe("2027-05-03")
+  })
+  it("only real calendar days", () => {
+    expect(isDayString("2027-01-05")).toBe(true)
+    for (const bad of ["2027-02-30", "2027-1-5", "Jan 5", "", null, 5]) expect(isDayString(bad)).toBe(false)
+  })
+  it("the day opens at 9:30 AM Pacific", () => {
+    expect(startOfSendDay("2027-01-05").toISOString()).toBe("2027-01-05T17:30:00.000Z")
+    expect(startOfSendDay("2027-07-06").toISOString()).toBe("2027-07-06T16:30:00.000Z")
+  })
+  it("released in December with a January start: nothing before Jan 5, then 3 a day per number", () => {
+    const release = new Date("2026-12-06T23:00:00Z") // Sun Dec 6, 2026, 3 PM Pacific
+    const items = [...Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, route: "cell" as const })), { id: "b0", route: "card_line" as const }]
+    const out = spreadSends(items, release, { rand: () => 0.5, notBefore: startOfSendDay("2027-01-05") })
+    expect(out).toHaveLength(11)
+    const days = out.map((s) => ptDay(new Date(s.sendAt)))
+    expect(days.slice().sort()[0]).toBe("2027-01-05")
+    expect(Array.from(new Set(days)).sort()).toEqual(["2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"])
+    for (const s of out) {
+      const m = ptParts(new Date(s.sendAt)).minute
+      expect(m).toBeGreaterThanOrEqual(SEND_WINDOW.start)
+      expect(m).toBeLessThan(SEND_WINDOW.end)
+    }
+    const perDay = new Map<string, number>()
+    for (const s of out) { const k = `${ptDay(new Date(s.sendAt))}|${s.route}`; perDay.set(k, (perDay.get(k) ?? 0) + 1) }
+    perDay.forEach((v) => expect(v).toBeLessThanOrEqual(PER_DAY_PER_ROUTE))
+  })
+  it("a start day of today still waits 20 minutes; a start day in the past changes nothing", () => {
+    const release = new Date("2027-01-08T18:00:00Z") // 10:00 AM Pacific
+    for (const day of ["2027-01-08", "2027-01-02"]) {
+      const out = spreadSends([{ id: "a", route: "cell" }], release, { rand: () => 0, notBefore: startOfSendDay(day) })
+      expect(ptDay(new Date(out[0].sendAt))).toBe("2027-01-08")
+      expect(Date.parse(out[0].sendAt)).toBeGreaterThanOrEqual(release.getTime() + 20 * 60_000)
+    }
+  })
+})
+
+describe("warm texts: in touch since it was released", () => {
+  const released = "2026-12-06T23:00:00Z"
+  it("no contact after release → null", () => {
+    expect(contactSince(released, ["2026-11-01T00:00:00Z", null, undefined, "junk", released])).toBeNull()
+    expect(contactSince(null, ["2027-01-01T00:00:00Z"])).toBeNull()
+  })
+  it("any contact after release → the latest one, and the message shows the date with the year", () => {
+    const at = contactSince(released, ["2026-12-20T18:00:00Z", "2026-12-28T18:00:00Z", "2026-10-01T00:00:00Z"])
+    expect(at).toBe("2026-12-28T18:00:00Z")
+    expect(heldMessage(at as string)).toContain("Dec 28, 2026")
   })
 })
 
@@ -219,6 +295,21 @@ describe("warm texts: draft checks", () => {
     expect(p).toContain("mention the duplex")
     expect(p).toMatch(/phone number/)
     expect(warmTextPrompt({ earlierTexts: [] })).not.toContain("already sent")
+  })
+})
+
+describe("warm texts: a round's texts don't all open the same", () => {
+  it("the opening is the first sentence without the name", () => {
+    expect(openingOf("Hey Bob, how's everything going? Still looking for a project.")).toBe("how's everything going?")
+    expect(openingOf("Curious if those homes moved.  More here.")).toBe("Curious if those homes moved.")
+    expect(openingOf("")).toBe("")
+  })
+  it("the prompt lists how the round's other texts open and bans made-up news", () => {
+    const p = warmTextPrompt({ earlierTexts: [], roundOpenings: ["how's everything going?", " "] })
+    expect(p).toContain('- "how\'s everything going?"')
+    expect(p).toMatch(/open differently/)
+    expect(p).toMatch(/Do NOT state news about his own projects/)
+    expect(warmTextPrompt({ earlierTexts: [] })).not.toMatch(/open differently/)
   })
 })
 

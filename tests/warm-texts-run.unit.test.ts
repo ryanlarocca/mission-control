@@ -51,6 +51,7 @@ function fakeDb(tables: Tables) {
         else if (opName === "like") filters.push((r) => !String(r[c] ?? "").startsWith(String(v).replace(/%$/, "")))
         return q
       },
+      gt(c: string, v: string) { filters.push((r) => r[c] != null && cmp(r[c], v) > 0); return q },
       lt(c: string, v: string) { filters.push((r) => r[c] != null && cmp(r[c], v) < 0); return q },
       lte(c: string, v: string) { filters.push((r) => r[c] != null && cmp(r[c], v) <= 0); return q },
       gte(c: string, v: string) { filters.push((r) => r[c] != null && cmp(r[c], v) >= 0); return q },
@@ -220,7 +221,11 @@ describe("build: this round's drafts", () => {
       card({ id: "card-3", name: "Email Agent", email: "a@example.com" }),
       card({ id: "card-4", name: "Recent Agent", last_contacted_at: "2027-01-20T00:00:00Z" }),
     ],
-    warm_texts: [sentText("old-1", "2026-06", "2026-06-10T18:00:00Z"), sentText("old-2", "2026-10", "2026-10-10T18:00:00Z")],
+    warm_texts: [
+      sentText("old-1", "2026-06", "2026-06-10T18:00:00Z"), sentText("old-2", "2026-10", "2026-10-10T18:00:00Z"),
+      // card-4 had its warm text in December: not due again for 120 days.
+      { ...sentText("old-3", "2026-12", "2026-12-20T18:00:00Z"), relationship_id: "card-4", touch_id: null },
+    ],
     relationship_touches: [{ id: "t-old-1", replied_at: null, relationship_id: "card-2" }, { id: "t-old-2", replied_at: null, relationship_id: "card-2" }],
     campaign_settings: [],
   })
@@ -228,7 +233,7 @@ describe("build: this round's drafts", () => {
   it("drafts everyone due, lets go two-unanswered cards with one Telegram, and is idempotent", async () => {
     const db = fakeDb(tables())
     const first = await buildRound(db.sb, NOON)
-    expect(first.drafted).toBe(1) // card-1 only: card-3 has email, card-4 is not due
+    expect(first.drafted).toBe(1) // card-1 only: card-3 has email, card-4 had a warm text in December
     expect(first.letGo).toEqual(["Quiet Agent"])
     expect(db.tables.relationships.find((r) => r.id === "card-2")).toMatchObject({ ladder: "E", tier: "E" })
     expect(h.alert).toHaveBeenCalledOnce()
@@ -245,6 +250,14 @@ describe("build: this round's drafts", () => {
     expect(second.drafted).toBe(0)
     expect(h.alert).toHaveBeenCalledOnce()
     expect(db.tables.warm_texts.filter((r) => r.round === "2027-02")).toHaveLength(1)
+  })
+  it("dry run writes the drafts but saves nothing, lets nobody go and sends no Telegram", async () => {
+    const db = fakeDb(tables())
+    const out = await buildRound(db.sb, NOON, { dryRun: true })
+    expect(out.preview).toEqual([{ name: "Test Agent", route: "card_line", historyLines: 0, text: "Hey, how did the year end for you?", error: null }])
+    expect(out.drafted).toBe(0)
+    expect(db.writes).toEqual([])
+    expect(h.alert).not.toHaveBeenCalled()
   })
   it("a draft with a phone number is retried, then thrown out", async () => {
     h.draft.mockResolvedValue({ status: 200, body: { message: "Call me at 408-555-0101", isFallback: false } })
@@ -288,7 +301,7 @@ describe("approve, edit, skip, release", () => {
       draftRow({ id: "b", status: "approved", final_text: "two", relationship_id: "card-2" }),
       draftRow({ id: "c", status: "draft", relationship_id: "card-3" }),
     ] })
-    const out = await releaseRound(db.sb, NOON, () => 0.5)
+    const out = await releaseRound(db.sb, { now: NOON, rand: () => 0.5 })
     expect(out.ok).toBe(true)
     if (!out.ok) return
     expect(out.scheduled).toBe(2)
@@ -302,7 +315,116 @@ describe("approve, edit, skip, release", () => {
   })
   it("release with nothing approved says so", async () => {
     const db = fakeDb({ warm_texts: [draftRow()] })
-    expect(await releaseRound(db.sb, NOON)).toEqual({ ok: false, error: "Nothing is approved yet." })
+    expect(await releaseRound(db.sb, { now: NOON })).toEqual({ ok: false, error: "Nothing is approved yet." })
+  })
+  it("release with a later start day: nothing is scheduled before it, and the reply says when the first one goes", async () => {
+    const dec6 = new Date("2026-12-06T23:00:00Z") // Sun Dec 6, 2026, 3 PM Pacific
+    const db = fakeDb({ warm_texts: [
+      draftRow({ id: "a", round: "2026-12", status: "approved", final_text: "one" }),
+      draftRow({ id: "b", round: "2026-12", status: "approved", final_text: "two", relationship_id: "card-2", route: "card_line" }),
+    ] })
+    const out = await releaseRound(db.sb, { now: dec6, rand: () => 0.5 }) // no day given → the first-round date
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.startOn).toBe("2027-01-05")
+    expect(out.firstSend).toContain("Jan 5, 2027")
+    for (const r of db.tables.warm_texts) {
+      expect(r.status).toBe("scheduled")
+      expect(Date.parse(String(r.send_at))).toBeGreaterThanOrEqual(Date.parse("2027-01-05T17:30:00Z"))
+      expect(Date.parse(String(r.send_at))).toBeLessThan(Date.parse("2027-01-06T08:00:00Z"))
+    }
+    expect(h.send).not.toHaveBeenCalled()
+  })
+  it("release refuses a start day that is not a day or has passed", async () => {
+    const db = fakeDb({ warm_texts: [draftRow({ status: "approved", final_text: "one" })] })
+    expect((await releaseRound(db.sb, { now: NOON, startOn: "soon" })).ok).toBe(false)
+    expect((await releaseRound(db.sb, { now: NOON, startOn: "2027-02-09" })).ok).toBe(false)
+    expect(db.tables.warm_texts[0].status).toBe("approved")
+    expect((await releaseRound(db.sb, { now: NOON, startOn: "2027-02-10" })).ok).toBe(true)
+  })
+})
+
+describe("first round, released in December for a January start", () => {
+  const dec6 = new Date("2026-12-06T23:00:00Z")
+  const jan2 = new Date("2027-01-02T20:00:00Z")
+  const jan5 = new Date("2027-01-05T20:00:00Z") // noon Pacific
+  const decRow = (o: Row = {}): Row => scheduled({ round: "2026-12", send_at: "2027-01-05T18:13:00.000Z", created_at: "2026-12-06T22:00:00Z", updated_at: "2026-12-06T23:00:00Z", ...o })
+
+  it("someone contacted last week is still drafted in the first round, once", async () => {
+    const db = fakeDb({ relationships: [card({ last_contacted_at: "2026-11-30T18:00:00Z" })], warm_texts: [], relationship_touches: [] })
+    expect((await getRound(db.sb, dec6)).waitingToBuild).toBe(1)
+    expect((await buildRound(db.sb, dec6)).drafted).toBe(1)
+    expect((await buildRound(db.sb, dec6)).drafted).toBe(0)
+    expect(db.tables.warm_texts).toHaveLength(1)
+    expect(db.tables.warm_texts[0]).toMatchObject({ round: "2026-12", status: "draft" })
+    const r = await getRound(db.sb, dec6)
+    expect(r.waitingToBuild).toBe(0)
+    expect(r.defaultStart).toBe("2027-01-05")
+    expect(r.today).toBe("2026-12-06")
+  })
+  it("a skipped person does not come back while the round is open", async () => {
+    const db = fakeDb({ relationships: [card(), card({ id: "card-2", name: "Second Agent", phone: "+14085550102" })], relationship_touches: [],
+      warm_texts: [decRow({ status: "skipped", send_at: null }), decRow({ id: "wt-2", relationship_id: "card-2" })] })
+    const r = await getRound(db.sb, jan2)
+    expect(r.round).toBe("2026-12")
+    expect(r.waitingToBuild).toBe(0)
+    expect((await buildRound(db.sb, jan2)).drafted).toBe(0)
+    expect(db.tables.warm_texts).toHaveLength(2)
+  })
+  it("in January the December round is still the one on the screen, with its send times", async () => {
+    const db = fakeDb({ relationships: [card()], warm_texts: [decRow()], relationship_touches: [] })
+    const r = await getRound(db.sb, jan2)
+    expect(r.round).toBe("2026-12")
+    expect(r.rows).toHaveLength(1)
+    expect(r.rows[0].sendAtLabel).toContain("Jan 5, 2027")
+    expect(r.firstSendLabel).toContain("Jan 5, 2027")
+    expect(r.waitingToBuild).toBe(0)
+  })
+  it("the 1st-of-the-month nudge stays quiet while the released round is waiting", async () => {
+    const db = fakeDb({ relationships: [card()], warm_texts: [decRow()], relationship_touches: [] })
+    const out = await tick(db.sb, { now: new Date("2027-01-01T20:00:00Z") })
+    expect(out.nudge).toBeNull()
+    expect(h.send).not.toHaveBeenCalled() // its time has not come
+    expect(db.tables.warm_texts[0].status).toBe("scheduled")
+  })
+  it("nothing sends before its time; on the day it sends", async () => {
+    const db = fakeDb({ relationships: [card()], warm_texts: [decRow()], relationship_touches: [] })
+    await tick(db.sb, { now: new Date("2027-01-04T20:00:00Z") })
+    expect(h.send).not.toHaveBeenCalled()
+    const out = await tick(db.sb, { now: jan5 })
+    expect(out.sent).toEqual([{ name: "Test Agent", route: "cell" }])
+  })
+  it("in touch since Release (touch log) → held, not sent, back on the screen for him", async () => {
+    const db = fakeDb({ relationships: [card()], warm_texts: [decRow()],
+      relationship_touches: [{ id: "t1", relationship_id: "card-1", action: "inbound", occurred_at: "2026-12-20T18:00:00Z" }] })
+    const dry = await tick(db.sb, { now: jan5, dryRun: true })
+    expect(dry.held).toHaveLength(1)
+    expect(db.writes).toEqual([])
+    const out = await tick(db.sb, { now: jan5 })
+    expect(h.send).not.toHaveBeenCalled()
+    expect(out.held[0].name).toBe("Test Agent")
+    expect(out.held[0].why).toContain("Dec 20, 2026")
+    expect(out.failed).toEqual([])
+    expect(db.tables.warm_texts[0]).toMatchObject({ status: "failed", send_at: null })
+    // still on the screen, and he can approve it again
+    expect((await getRound(db.sb, jan5)).round).toBe("2026-12")
+    expect((await approveRow(db.sb, "wt-1")).ok).toBe(true)
+  })
+  it("in touch since Release (card's last contact, or a text in the thread) → held", async () => {
+    const a = fakeDb({ relationships: [card({ last_contacted_at: "2026-12-15T18:00:00Z" })], warm_texts: [decRow()], relationship_touches: [] })
+    expect((await tick(a.sb, { now: jan5 })).held).toHaveLength(1)
+    h.thread.mockResolvedValue([{ at: "2026-12-30T18:00:00Z", fromMe: true, text: "Happy new year" }])
+    const b = fakeDb({ relationships: [card()], warm_texts: [decRow()], relationship_touches: [] })
+    expect((await tick(b.sb, { now: jan5 })).held).toHaveLength(1)
+    expect(h.send).not.toHaveBeenCalled()
+  })
+  it("contact from before Release does not hold it, and a thread that can't be read does not block the send", async () => {
+    h.thread.mockRejectedValue(new Error("mini offline"))
+    const db = fakeDb({ relationships: [card({ last_contacted_at: "2026-11-30T18:00:00Z" })], warm_texts: [decRow()],
+      relationship_touches: [{ id: "t1", relationship_id: "card-1", action: "sent", occurred_at: "2026-11-30T18:00:00Z" }] })
+    const out = await tick(db.sb, { now: jan5 })
+    expect(out.held).toEqual([])
+    expect(out.sent).toHaveLength(1)
   })
 })
 
@@ -314,8 +436,15 @@ describe("GET: the round", () => {
     })
     const r = await getRound(db.sb, NOON)
     expect(r.rows).toEqual([])
-    expect(r.waitingToBuild).toBe(0)
-    expect(r.nextDue).toBe("May 5, 2027")
+    expect(r.waitingToBuild).toBe(1) // first round: never had a warm text
+    expect(r.nextDue).toBeNull()
+    const sentDb = fakeDb({
+      relationships: [card()], relationship_touches: [],
+      warm_texts: [scheduled({ round: "2026-12", status: "sent", sent_at: "2027-01-05T18:00:00Z" })],
+    })
+    const rs = await getRound(sentDb.sb, NOON)
+    expect(rs.waitingToBuild).toBe(0)
+    expect(rs.nextDue).toBe("May 5, 2027")
     const db2 = fakeDb({ relationships: [card()], warm_texts: [scheduled()], relationship_touches: [] })
     const r2 = await getRound(db2.sb, NOON)
     expect(r2.rows[0]).toMatchObject({ name: "Test Agent", routeLabel: "from your cell", status: "scheduled", lastContact: "never" })

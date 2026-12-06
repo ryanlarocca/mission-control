@@ -15,7 +15,8 @@ import { getRound, buildRound, editRow, approveRow, skipRow, redraftRow, release
 //   approve  { id, text? }     approve (with his wording when given)
 //   skip     { id }            not this round
 //   redraft  { id, note? }     a new draft, steered by his typed note
-//   release                    approved → scheduled with spread-out send times; returns the schedule
+//   release  { startOn? }      approved → scheduled with spread-out send times, the first no earlier
+//                              than the startOn day ("2027-01-05"); returns the schedule
 // No action sends a text: the campaign engine sends scheduled rows when their
 // time comes (app/api/crms/warm-texts/tick).
 export const dynamic = "force-dynamic"
@@ -40,7 +41,8 @@ export async function POST(request: Request) {
   try {
     if (action === "build") return NextResponse.json({ ok: true, ...(await buildRound(sb)) })
     if (action === "release") {
-      const r = await releaseRound(sb)
+      // startOn = the day sending starts ("2027-01-05"); left out → the default day.
+      const r = await releaseRound(sb, { startOn: typeof body.startOn === "string" && body.startOn ? body.startOn : null })
       return NextResponse.json(r, { status: r.ok ? 200 : 400 })
     }
     if (!["edit", "approve", "skip", "redraft"].includes(action)) {

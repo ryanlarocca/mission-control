@@ -87,14 +87,17 @@ export function lastWarmTextSentAt(texts: readonly WarmTextLite[]): string | nul
 }
 
 /**
- * When the card is next due: 120 days after the later of the last contact and
- * the last warm text. Null = never contacted and never texted = due now.
+ * When the card is next due. First round (2026-12-06): someone who has never
+ * had a warm text is due now, whatever their last contact date (null). After
+ * a warm text has gone out: 120 days after the later of that text and the
+ * last contact.
  */
 export function warmTextDueAt(card: Pick<PoolCard, "last_contacted_at">, texts: readonly WarmTextLite[]): Date | null {
-  const a = ms(card.last_contacted_at)
   const b = ms(lastWarmTextSentAt(texts))
-  const last = a === null ? b : b === null ? a : Math.max(a, b)
-  return last === null ? null : new Date(last + WARM_TEXT_INTERVAL_DAYS * DAY_MS)
+  if (b === null) return null
+  const a = ms(card.last_contacted_at)
+  const last = a === null ? b : Math.max(a, b)
+  return new Date(last + WARM_TEXT_INTERVAL_DAYS * DAY_MS)
 }
 
 export function isWarmTextDue(card: Pick<PoolCard, "last_contacted_at">, texts: readonly WarmTextLite[], now: Date): boolean {
@@ -123,6 +126,23 @@ export function roundKey(at: Date): string {
   return ptDay(at).slice(0, 7)
 }
 
+/** How far back an unfinished round still holds the screen. */
+export const OPEN_ROUND_MAX_AGE_DAYS = 62
+
+/**
+ * The round the screen and the engine work on. Normally this month's. A round
+ * released with a later start date (December's round going out in January)
+ * stays the working round while it still has texts approved, scheduled or
+ * held for him, so they stay on the screen and nobody in it is drafted twice.
+ * `openRounds` = rounds that still have approved / scheduled / did-not-send rows.
+ */
+export function activeRound(now: Date, openRounds: readonly string[]): string {
+  const current = roundKey(now)
+  const oldest = roundKey(new Date(now.getTime() - OPEN_ROUND_MAX_AGE_DAYS * DAY_MS))
+  const open = openRounds.filter((r) => /^\d{4}-\d{2}$/.test(r) && r <= current && r >= oldest).sort()
+  return open.length ? open[open.length - 1] : current
+}
+
 /** A Pacific wall-clock time (minutes after midnight on y-m-d) as a real instant. */
 export function ptWallToUtc(y: number, m: number, d: number, minuteOfDay: number): Date {
   const naive = Date.UTC(y, m - 1, d, 0, minuteOfDay)
@@ -133,6 +153,30 @@ export function ptWallToUtc(y: number, m: number, d: number, minuteOfDay: number
   let t = naive - offsetAt(naive)
   t = naive - offsetAt(t)
   return new Date(t)
+}
+
+// ─── When a released round starts sending ───────────────────────────────────
+/** The first round was approved in December 2026 to start going out on this day (Ryan, 2026-12-06). */
+export const FIRST_ROUND_START = "2027-01-05"
+
+/** A real calendar day written "2027-01-05". */
+export function isDayString(s: unknown): s is string {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const [y, m, d] = s.split("-").map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d))
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d
+}
+
+/** The day the Release date field starts on: the first-round date until it has passed, then today. */
+export function defaultStartDay(now: Date): string {
+  const today = ptDay(now)
+  return FIRST_ROUND_START > today ? FIRST_ROUND_START : today
+}
+
+/** The opening of the send window (9:30 AM Pacific) on a "2027-01-05" day. */
+export function startOfSendDay(day: string): Date {
+  const [y, m, d] = day.split("-").map(Number)
+  return ptWallToUtc(y, m, d, SEND_WINDOW.start)
 }
 
 /** "Feb 3, 2027" (Pacific). */
@@ -208,14 +252,14 @@ function unevenMinute(minute: number, lo: number, hi: number, rand: () => number
 /**
  * Give each approved text a send time: at most 3 a day per number (weekends
  * too), between 9:30 AM and 4:30 PM Pacific, at uneven minutes spread across
- * the day, the first no sooner than 20 minutes after `releaseAt`. `taken` =
- * texts already scheduled (they count against each day's 3). Order within a
- * number is kept.
+ * the day, the first no sooner than 20 minutes after `releaseAt` and never
+ * before `notBefore` (the "start sending on" day). `taken` = texts already
+ * scheduled (they count against each day's 3). Order within a number is kept.
  */
 export function spreadSends(
   items: readonly ToSchedule[],
   releaseAt: Date,
-  opts: { taken?: readonly { route: WarmRoute; sendAt: string }[]; rand?: () => number } = {},
+  opts: { taken?: readonly { route: WarmRoute; sendAt: string }[]; rand?: () => number; notBefore?: Date | null } = {},
 ): Scheduled[] {
   const rand = opts.rand ?? Math.random
   const queues: Record<WarmRoute, ToSchedule[]> = {
@@ -227,7 +271,8 @@ export function spreadSends(
     const k = `${ptDay(new Date(t.sendAt))}|${t.route}`
     takenByDay.set(k, (takenByDay.get(k) ?? 0) + 1)
   }
-  const earliest = new Date(releaseAt.getTime() + RELEASE_LEAD_MINUTES * 60_000)
+  const lead = releaseAt.getTime() + RELEASE_LEAD_MINUTES * 60_000
+  const earliest = new Date(Math.max(lead, opts.notBefore ? opts.notBefore.getTime() : lead))
   const first = ptParts(earliest)
   const out: Scheduled[] = []
   // Walk Pacific calendar days from the release day (noon UTC of that date keeps the arithmetic off DST edges).
@@ -303,12 +348,26 @@ export function repeatsEarlier(draft: string, earlier: readonly string[]): boole
   return false
 }
 
+/** How a text opens: its first sentence with the name taken out ("Hey Bob, how's everything going?" → "how's everything going?"). */
+export function openingOf(text: string): string {
+  const first = text.replace(/\s+/g, " ").trim().split(/(?<=[.?!])\s/)[0] ?? ""
+  return first.replace(/^(hey|hi|hello)\s+[^,]{1,30},\s*/i, "").slice(0, 120)
+}
+
 /** The extra instructions the warm text round adds to the normal drafting prompt. */
-export function warmTextPrompt(input: { earlierTexts: readonly string[]; note?: string | null }): string {
+export function warmTextPrompt(input: { earlierTexts: readonly string[]; note?: string | null; roundOpenings?: readonly string[] }): string {
   const lines = [
     "WARM TEXT: this is the one text he sends this person every few months to stay in touch. Write it from what the history and notes actually say about this person. Keep it short and natural, like a text he would type himself.",
     "Do NOT write any phone number or link.",
+    "Do NOT state news about his own projects or deals unless the notes or the recent history say it. Do NOT answer an old question as if it was just asked.",
   ]
+  const openings = (input.roundOpenings ?? []).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean).slice(-12)
+  if (openings.length) {
+    lines.push(
+      "Other people are getting a text in this same round. Their texts open like this. Yours must open differently (a different first sentence, not the same stock greeting question):",
+      ...openings.map((t) => `- "${t}"`),
+    )
+  }
   const earlier = input.earlierTexts.map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean).slice(-5)
   if (earlier.length) {
     lines.push(
@@ -319,6 +378,29 @@ export function warmTextPrompt(input: { earlierTexts: readonly string[]; note?: 
   const note = String(input.note ?? "").trim()
   if (note) lines.push(`HIS NOTE for this text (follow it over everything above except the no-phone-number rule): ${note.slice(0, 500)}`)
   return lines.join("\n")
+}
+
+// ─── In touch since it was released ─────────────────────────────────────────
+/**
+ * The latest contact with the person after `sinceIso` (when the text was
+ * released), or null. A text written weeks ago must not go out on top of a
+ * fresh conversation. `contactAts` = touch-log times, the card's last contact
+ * and thread message times, whatever the caller can see.
+ */
+export function contactSince(sinceIso: string | null | undefined, contactAts: readonly (string | null | undefined)[]): string | null {
+  const since = ms(sinceIso)
+  if (since === null) return null
+  let best: number | null = null
+  let out: string | null = null
+  for (const at of contactAts) {
+    const t = ms(at)
+    if (t !== null && t > since && (best === null || t > best)) { best = t; out = at as string }
+  }
+  return out
+}
+
+export function heldMessage(contactAt: string): string {
+  return `Held, not sent: you have been in touch with them since you approved this (${formatPtDate(contactAt)}). Read it again, then Approve or Skip.`
 }
 
 // ─── Sending ────────────────────────────────────────────────────────────────
