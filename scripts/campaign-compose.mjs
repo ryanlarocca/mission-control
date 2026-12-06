@@ -262,6 +262,8 @@ export async function composeVariantBody({ variant, contact, seed, examples = []
   const text = sanitize(res.content.find((b) => b.type === "text")?.text ?? "")
   if (!text) throw new Error(`empty composition (stop_reason=${res.stop_reason})`)
   const fill = (s) => s.replaceAll("{{first_name}}", first)
-  const body = fill(text).replace(/^(Hi|Hey|Hello) [^\n]*,/, `Hi ${first},`) // greeting is never the model's call
+  const body = fill(text)
+    .replace(/^(Hi|Hey|Hello) [^\n]*,/, `Hi ${first},`) // greeting is never the model's call
+    .replace(/^(Hi [^\n]*,\s*\n+)([a-z])/, (_, g, ch) => g + ch.toUpperCase()) // the first sentence starts with a capital
   return { subject: fill(variant.subject).trim(), body: `${body}\n\n${makeSignature()}`, firstName: first }
 }
