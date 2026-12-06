@@ -55,6 +55,11 @@
  *                                    (Ryan's 100-free-credit catch-all survey)
  *     --verify-now                   run the morning pass regardless of the clock
  *   All honour --dry-run (verify, print, write nothing) and --limit=N.
+ *
+ * WARM TEXT pass (2026-12-06, briefs/BRIEF_warm_text_round_2026-12-06.md):
+ *   each tick asks the app (POST /api/crms/warm-texts/tick, shared-secret
+ *   header) to send at most one released warm text whose time has come.
+ *   Never runs in the judge-only / verify-only modes; --dry-run sends nothing.
  */
 
 import fs from "node:fs"
@@ -776,6 +781,51 @@ async function roundPass() {
     if (error) throw new Error(`round state save: ${error.message}`)
   }
   fs.writeFileSync(ROUND_STATE, JSON.stringify({ last: today }))
+}
+
+// ---------- WARM TEXT pass ----------
+// Warm text round (2026-12-06, agent funnel phase 5): agents on ladder C with
+// no email get one text about every 4 months, approved and released by Ryan
+// on the Relationships tab (Text round). Each tick this pass asks the app to
+// send at most ONE released text whose time has come — the app re-checks the
+// card (still ladder C, active, not do-not-contact) and sends + logs it
+// through the tab's own path (his cell via the sidecar, or the business-card
+// line), so there is one send path. The pass only sends the Telegram lines:
+// a failed send (once — the row is marked failed and never retried by
+// itself) and, on the 1st of the month, "a round is ready" (once a month,
+// remembered in WARM_TEXT_STATE). --dry-run: the app reads only and says
+// what it would send; nothing is written or sent.
+const WARM_TEXT_STATE = path.join(__dirname, ".campaign-warm-text-state.json")
+const MC_BASE_URL = (process.env.MC_BASE_URL || "https://mission-control-three-chi.vercel.app").trim().replace(/\/$/, "")
+async function warmTextPass() {
+  const secret = (process.env.REPLY_INTERNAL_SECRET || process.env.MC_PASSWORD || "").trim()
+  if (!secret) throw new Error("no shared secret in env (REPLY_INTERNAL_SECRET / MC_PASSWORD)")
+  const res = await fetch(`${MC_BASE_URL}/api/crms/warm-texts/tick`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-reply-secret": secret },
+    body: JSON.stringify({ dryRun }),
+    signal: AbortSignal.timeout(100_000),
+  })
+  const out = await res.json().catch(() => null)
+  if (!res.ok || !out) throw new Error(`tick HTTP ${res.status}${out?.error ? `: ${out.error}` : ""}`)
+  for (const s of out.sent ?? []) log(`warm text sent to ${s.name} (${s.route})`)
+  for (const s of out.skipped ?? []) log(`warm text to ${s.name} ${dryRun ? "would be skipped" : "skipped"}: ${s.why}`)
+  for (const w of out.wouldSend ?? []) log(`would send warm text to ${w.name} (${w.route}): ${w.text}`)
+  if (out.note) log(`warm text pass: ${out.note}`)
+  for (const f of out.failed ?? []) {
+    const text = `⚠️ Warm text to <b>${escHtml(f.name)}</b> did not send: ${escHtml(f.error)}. It shows as "did not send" in Relationships → Text round; approve it there to try again.`
+    if (dryRun) log(`would telegram: ${text.replace(/<[^>]+>/g, "")}`)
+    else if (f.alerted) log(`warm text to ${f.name} failed (already alerted by the business-card line): ${f.error}`)
+    else await telegram(text)
+  }
+  if (out.nudge) {
+    let state = {}
+    try { state = JSON.parse(fs.readFileSync(WARM_TEXT_STATE, "utf-8")) } catch { /* first run */ }
+    if (state.nudged === out.nudge.round) return
+    if (dryRun) { log(`would telegram: ${out.nudge.text}`); return }
+    await telegram(escHtml(out.nudge.text))
+    fs.writeFileSync(WARM_TEXT_STATE, JSON.stringify({ ...state, nudged: out.nudge.round }))
+  }
 }
 
 // ---------- SEND pass ----------
@@ -2023,6 +2073,8 @@ if (rampOk && !digestOnly && !judgeOnly && (verifyOnly || doDraft)) await runPas
 if (rampOk && !digestOnly && !manualOnly && doDraft) await runPass("draft", draftPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("send", sendPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("round", roundPass)
+// Warm texts don't use the email senders, so they don't wait on the ramp state.
+if (!digestOnly && !manualOnly && doSend) await runPass("warm-text", warmTextPass)
 if (!manualOnly) await runPass("digest", digestPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("canary", canaryPass)
 if (rampOk && !digestOnly && !verifyOnly) await runPass("judge", judgePass)
