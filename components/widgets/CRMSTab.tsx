@@ -17,6 +17,7 @@ import { useRelationshipCall, CallButton, CallStatusLine } from "./RelationshipC
 import { CardLineButton } from "./RelationshipCardLine"
 import { PinButton } from "./RelationshipPin"
 import { CleanupMode } from "./CleanupMode"
+import { WarmTextRound } from "./WarmTextRound"
 import { DealTracker } from "./DealTracker"
 import { ReplyPlanner } from "./ReplyPlanner"
 import { requestDraft, requestCoach, type Plan, type CoachTurn } from "@/lib/reply-client"
@@ -352,6 +353,12 @@ function CRMSTabInner() {
   const [removed, setRemoved]         = useState<Set<string>>(new Set())
   const [removeUndo, setRemoveUndo]   = useState<{ id: string; name: string } | null>(null)
   const [cleanupOpen, setCleanupOpen] = useState(false)
+  // Text round (warm texts, 2026-12-06). The round-ready Telegram links
+  // straight to it with ?textround=1.
+  const [textRoundOpen, setTextRoundOpen] = useState(false)
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("textround") === "1") setTextRoundOpen(true)
+  }, [])
   const [mobileView, setMobileView]   = useState<"list" | "compose">("list")
   const [sendError, setSendError]     = useState<string | null>(null)
   const [sendToast, setSendToast]     = useState<string | null>(null)
@@ -1395,6 +1402,40 @@ function CRMSTabInner() {
     )
   }
 
+  // ── Text round (warm texts) takes over the whole tab the same way.
+  if (textRoundOpen) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <p className="text-sm font-semibold text-zinc-100">Text round</p>
+            <p className="text-xs text-zinc-500">One text every 4 months to warm agents with no email. Approve, edit or skip each one, then release them all at once.</p>
+          </div>
+          <button
+            onClick={() => {
+              setTextRoundOpen(false)
+              fetchContacts()
+            }}
+            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300 bg-zinc-800 border border-zinc-700 hover:border-zinc-500 px-3 py-1.5 rounded transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+            Exit
+          </button>
+        </div>
+        <WarmTextRound onToast={showSendToast} />
+        {sendToast && (
+          <div className="fixed bottom-24 md:bottom-4 right-4 z-50 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-3 py-2 rounded shadow-lg flex items-center gap-2 max-w-xs">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="flex-1">{sendToast}</span>
+            <button onClick={() => setSendToast(null)} className="text-red-400 hover:text-red-200 shrink-0" aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-3">
 
@@ -1485,9 +1526,17 @@ function CRMSTabInner() {
           </div>
         )}
         <button
+          onClick={() => setTextRoundOpen(true)}
+          title="Warm texts: one text every 4 months to warm agents with no email"
+          className="ml-auto flex items-center gap-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-500/50 px-3 py-1.5 rounded transition-colors"
+        >
+          <MessageSquare className="w-3.5 h-3.5" />
+          Text round
+        </button>
+        <button
           onClick={() => setCleanupOpen(true)}
           title="Bulk-triage the full book — Keep / Vague / Never"
-          className="ml-auto flex items-center gap-1.5 text-xs font-medium text-purple-300 bg-purple-500/10 border border-purple-500/30 hover:border-purple-500/50 px-3 py-1.5 rounded transition-colors"
+          className="flex items-center gap-1.5 text-xs font-medium text-purple-300 bg-purple-500/10 border border-purple-500/30 hover:border-purple-500/50 px-3 py-1.5 rounded transition-colors"
         >
           <ListChecks className="w-3.5 h-3.5" />
           Cleanup

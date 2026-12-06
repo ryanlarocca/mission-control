@@ -123,9 +123,9 @@ describe("warm texts: spreading the sends", () => {
       expect(m).toBeLessThan(SEND_WINDOW.end)
       expect(m % 5).not.toBe(0)
     }
-    for (const v of perDay.values()) expect(v).toBeLessThanOrEqual(PER_DAY_PER_ROUTE)
+    perDay.forEach((v) => expect(v).toBeLessThanOrEqual(PER_DAY_PER_ROUTE))
     // 7 on the cell = Fri, Sat, Sun (weekend days are send days).
-    const cellDays = [...new Set(out.filter((s) => s.route === "cell").map((s) => ptDay(new Date(s.sendAt))))]
+    const cellDays = out.filter((s) => s.route === "cell").map((s) => ptDay(new Date(s.sendAt))).filter((d, i, a) => a.indexOf(d) === i)
     expect(cellDays).toEqual(["2027-01-08", "2027-01-09", "2027-01-10"])
     expect(scheduleDays(out)).toBe(3)
   })
