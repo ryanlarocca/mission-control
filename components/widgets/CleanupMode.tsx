@@ -28,6 +28,8 @@ interface CleanupContact {
   notes: string
   dnc: boolean
   ladder: Rung | null
+  /** set when the campaign cannot email this address: "bounced" | "bad address" | "blocked" */
+  emailProblem?: string | null
 }
 
 const ALL_TYPES: ContactType[] = ["Agent", "Vendor", "Personal", "PM", "Investor", "PrivateMoney"]
@@ -311,6 +313,7 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
                   Last contact: <span className="text-zinc-400">{c.lastContact}</span>
                   <span className="text-zinc-700"> · </span>old tier {c.tier}
                   {email && <><span className="text-zinc-700"> · </span><span className="text-zinc-400 break-all">{c.email}</span></>}
+                  {email && c.emailProblem && <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded border border-red-900/60 bg-red-950/40 text-red-300" title="The campaign cannot email this address. Fix the email on the card, or let them go.">email {c.emailProblem}</span>}
                 </p>
                 {c.notes && <p className="text-[11px] text-zinc-500 line-clamp-3 whitespace-pre-line">{c.notes}</p>}
                 <div className="flex gap-1.5">

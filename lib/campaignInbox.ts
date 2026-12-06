@@ -366,6 +366,23 @@ async function cancelQueuedSends(sb: SupabaseClient, contactId: string, why: str
     .in("status", ["draft", "approved"])
 }
 
+/** A genuine reply (email or a text to the agents line) ends the cold emails
+ * for this contact: off the active list, anything queued cancelled. Only an
+ * active contact changes; bounced / unsubscribed / suppressed stay as they are. */
+export async function stopColdAfterReply(sb: SupabaseClient, contactId: string, why: string): Promise<void> {
+  await sb.from("campaign_contacts").update({ status: "replied", next_touch_at: null, updated_at: new Date().toISOString() }).eq("id", contactId).eq("status", "active")
+  await cancelQueuedSends(sb, contactId, why)
+}
+
+/** Does this message from an agent offer a property with a street address?
+ * Reuses the reply triage (one Sonnet call). Returns the address, or null. */
+export async function dealAddressIn(name: string | null, text: string): Promise<string | null> {
+  // No street number, no deal to track: skip the model for "thanks!" and the like.
+  if (!/\b\d{2,6}\s+[A-Za-z]/.test(text)) return null
+  const t = await triageAgentReply({ name, subject: "", body: text })
+  return t?.label === "deal" && t.address ? t.address : null
+}
+
 async function handleBounce(
   sb: SupabaseClient,
   args: { gmailId: string; subject: string; body: string; headers: gmail_v1.Schema$MessagePartHeader[] | undefined; mailbox: string }
@@ -575,8 +592,7 @@ async function handleContactMessage(
   // reversing the 07-20 "replies do NOT pause the drip"): the contact leaves
   // the active cold list, anything queued is cancelled, and a card that is
   // unsorted or cold (D) moves to C. A and B stay where he put them.
-  await sb.from("campaign_contacts").update({ status: "replied", next_touch_at: null, updated_at: nowIso }).eq("id", contact.id).eq("status", "active")
-  await cancelQueuedSends(sb, contact.id, "replied: cold emails stop")
+  await stopColdAfterReply(sb, contact.id, "replied: cold emails stop")
   const warmed = card ? await warmOnReply(sb, card.id) : { from: null, to: null }
   // A deal with a street address goes straight onto the deal tracker.
   const tracked = triage?.label === "deal" && triage.address

@@ -5,10 +5,12 @@
  *   node scripts/agent-funnel-setup.mjs report            read-only: where every campaign contact stands
  *   node scripts/agent-funnel-setup.mjs wire [--apply]    link cards ↔ list, add ladder-D agents missing from
  *                                                         the list, clear the old queue, turn address checking on
- *   node scripts/agent-funnel-setup.mjs launch --copy <file.json> [--apply]
- *                                                         Ryan-approved copy in → templates 1 and 2, everyone on
- *                                                         the cold list back to "waiting for email #1", burner
- *                                                         reset to its first rung and un-paused, round 1 started
+ *   node scripts/agent-funnel-setup.mjs launch --copy <file.json> [--reset-all] [--apply]
+ *                                                         Ryan-approved copy in → templates 1 and 2, burner reset
+ *                                                         to its first rung and un-paused, round 1 started.
+ *                                                         People who already had email #1 keep their place and get
+ *                                                         #2 after everyone else has had #1; --reset-all sends
+ *                                                         #1 to everyone again instead (only on Ryan's say-so).
  *
  * Dry by default: without --apply nothing is written. `launch` refuses to
  * run without a copy file holding both emails ({ "1": { subject, body },
@@ -136,9 +138,15 @@ async function launch() {
   if (!cold?.enabled) throw new Error(`cold sender ${cfg.sequence.coldSender} is not enabled in config/campaign-senders.json`)
   const lanes = await fetchLaneIndex(sb)
   const contacts = await all("campaign_contacts", CONTACT_COLS)
-  const reset = contacts.filter((c) => c.status === "active" && c.email && laneOf(c, lanes).lane === "cold")
+  const coldList = contacts.filter((c) => c.status === "active" && c.email && laneOf(c, lanes).lane === "cold")
+  const resetAll = rest.includes("--reset-all")
+  // Anyone past email #2 under the old 11-email sequence is clamped to "had both".
+  const reset = resetAll ? coldList : []
+  const waiting = coldList.filter((c) => c.touch_number === 0).length
   say(`copy: email #1 "${copy["1"].subject}" · email #2 "${copy["2"].subject}"`)
-  say(`list: ${reset.length} people go back to "waiting for email #1" (history is kept; only the position resets)`)
+  say(resetAll
+    ? `list: all ${coldList.length} people go back to "waiting for email #1" (history is kept; only the position resets)`
+    : `list: ${coldList.length} people. ${waiting} get email #1 first; the ${coldList.length - waiting} who already had it keep their place and get #2 once the rest have had #1`)
   say(`sender: ${cold.email} → rung 0 (${cold.ramp[0]}/day), un-paused; email #2 sends without a daily approval tap; round 1 starts today`)
   if (!apply) { say("\nDRY RUN — nothing written. Add --apply to launch."); return }
   for (const t of [1, 2]) {
@@ -162,6 +170,7 @@ async function launch() {
     if (error) throw new Error(`${key}: ${error.message}`)
   }
   say(`\nLAUNCHED: templates saved, ${reset.length} people reset, ${cold.email} at ${cold.ramp[0]}/day, round 1 started.`)
+  say(`Emails start in the next send window (7:00 AM to 5:00 PM Pacific). Check with: node scripts/agent-funnel-setup.mjs report`)
 }
 
 const run = { report, wire, launch }[cmd]

@@ -73,13 +73,34 @@ async function fetchLadder(supabase: SupabaseClient): Promise<Map<string, string
   return out
 }
 
+// Emails the campaign list knows are no good (2026-12-06): bounced, failed
+// the address check, or on the block list. Shown on the sorter so he can fix
+// the address or let the person go; the engine already refuses to send to them.
+const BAD_EMAIL_STATUS: Record<string, string> = { bounced: "bounced", invalid: "bad address", bad_email: "bad address", suppressed: "blocked" }
+async function fetchBadEmails(supabase: ReturnType<typeof getLeadsClient>): Promise<{ byEmail: Map<string, string> }> {
+  const byEmail = new Map<string, string>()
+  try {
+    const { data } = await supabase.from("campaign_contacts").select("relationship_id, email, status").in("status", Object.keys(BAD_EMAIL_STATUS)).limit(2000)
+    for (const r of (data ?? []) as { relationship_id: string | null; email: string | null; status: string }[]) {
+      const why = BAD_EMAIL_STATUS[r.status]
+      // Matched on the address itself, so a card whose email was since
+      // corrected is not flagged for the old one.
+      if (r.email) byEmail.set(r.email.trim().toLowerCase(), why)
+    }
+  } catch {
+    // the flag is a nicety; the sorter still loads without it
+  }
+  return { byEmail }
+}
+
 export async function GET() {
   try {
     const supabase = getLeadsClient()
-    const [rows, touches, ladder] = await Promise.all([
+    const [rows, touches, ladder, badEmails] = await Promise.all([
       fetchAllRelationships(supabase),
       fetchAllTouches(supabase),
       fetchLadder(supabase),
+      fetchBadEmails(supabase),
     ])
 
     const skips: Record<string, number> = {}
@@ -99,7 +120,8 @@ export async function GET() {
         const s = skips[row.id] ?? 0
         const d = manualDones[row.id] ?? 0
         const last = row.last_contacted_at ? Date.parse(row.last_contacted_at) : 0
-        return { ...c, skips: s, manualDones: d, avoidance: s + d, ladder: ladder.get(row.id) ?? null, lastAt: Number.isFinite(last) ? last : 0 }
+        const emailProblem = (row.email ? badEmails.byEmail.get(row.email.trim().toLowerCase()) : undefined) ?? null
+        return { ...c, skips: s, manualDones: d, avoidance: s + d, ladder: ladder.get(row.id) ?? null, lastAt: Number.isFinite(last) ? last : 0, emailProblem }
       })
       // Sorter order: people he talked to most recently first (the ones he
       // will recognise), never-contacted last, then by name.

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getLeadsClient, isOwnedNumber, parseTwilioBody } from "@/lib/leads"
 import { sendCampaignAlert } from "@/lib/campaignAlerts"
+import { dealAddressIn, stopColdAfterReply } from "@/lib/campaignInbox"
+import { warmOnReply } from "@/lib/agentLadder"
+import { autoTrackDeal, autoTrackLine } from "@/lib/dealAutoTrack"
 import { addSuppression } from "@/lib/suppression"
 import { logInboundTextTouch } from "@/lib/office-inbound"
 import { alertQuote } from "@/lib/alertText"
@@ -84,8 +87,27 @@ export async function POST(request: NextRequest) {
     raw: { from, relationship_id: rel?.id ?? null },
   })
   if (rel) await logInboundTextTouch(sb, rel, body, AGENTS_LINE)
+  // A text back is a reply (2026-12-06): cold emails stop, an unsorted or
+  // cold card warms to C, and a deal with a street address goes on the deal
+  // tracker. Each step is best-effort; the alert goes out regardless.
+  let extra = ""
+  try {
+    if (contact) await stopColdAfterReply(sb, contact.id, "texted the agents line: cold emails stop")
+    if (rel) {
+      const warmed = await warmOnReply(sb, rel.id)
+      if (warmed.from !== warmed.to) extra += "\n📇 Moved to warm (C). Cold emails stop."
+      const address = await dealAddressIn(rel.name, body)
+      if (address) {
+        const tracked = await autoTrackDeal(sb, { address, contactName: rel.name, relationshipId: rel.id, contactPhone: `+1${digits}`, contactEmail: contact?.email ?? null, channel: "line", twilioLine: AGENTS_LINE, text: body.slice(0, 500), source: "agents-line" })
+        const line = autoTrackLine(tracked)
+        if (line) extra += `\n${line}`
+      }
+    }
+  } catch (e) {
+    console.error("[campaign-sms] reply follow-ups failed:", e instanceof Error ? e.message : String(e))
+  }
   await sendCampaignAlert(sb,
-    `💬 <b>Agents line text</b> — ${label}\n"${alertQuote(body)}"\n\nReply to this message to text back from the agents line.`,
+    `💬 <b>Agents line text</b> — ${label}\n"${alertQuote(body)}"${extra}\n\nReply to this message to text back from the agents line.`,
     {
       buttons: digits.length === 10 ? [{ text: "📞 Call them", data: `call:${digits}` }] : undefined,
       about: rel ? { kind: "relationship", relationshipId: rel.id, phone: `+1${digits}`, line: "agents" } : null,

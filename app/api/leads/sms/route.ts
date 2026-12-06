@@ -22,6 +22,8 @@ import {
 } from "@/lib/leads"
 import { scoreLeadSpam, spamAlertLines, spamReviewColumns, type SpamScore } from "@/lib/lead-spam"
 import { isAnonymousCaller } from "@/lib/anonymous"
+import { dealAddressIn } from "@/lib/campaignInbox"
+import { autoTrackDeal, autoTrackLine } from "@/lib/dealAutoTrack"
 import { personPhoneFor } from "@/lib/leadPhones"
 import { describeContact, formatUsPhone, isOfficeLine, logInboundTextTouch, resolveOfficeCaller } from "@/lib/office-inbound"
 import { escapeTelegramHtml, handleInboundVendorText } from "@/lib/vendorMarketing"
@@ -108,7 +110,21 @@ export async function POST(request: Request) {
         const header = who.signedAs
           ? `${describeContact(who)} — ${who.signedAs}\n(texted from ${formatUsPhone(from)} — the number they signed with is on this card, so I added this one to it)`
           : `${describeContact(who)} — ${from}`
-        await sendTelegramAlert(`💬 Business card line text — ${header}\n"${escaped}"`, {
+        // An agent's deal with a street address goes on the deal tracker by
+        // itself (2026-12-06). Best-effort: the alert goes out regardless.
+        let trackedLine = ""
+        try {
+          if (who.category === "Agent") {
+            const address = await dealAddressIn(who.name, bodyText)
+            if (address) {
+              const line = autoTrackLine(await autoTrackDeal(sb, { address, contactName: who.name, relationshipId: who.id, contactPhone: who.signedAs ?? from, channel: "line", twilioLine: to, text: bodyText.slice(0, 500), source: "card-line" }))
+              if (line) trackedLine = `\n${line}`
+            }
+          }
+        } catch (e) {
+          console.error("[sms] card-line deal auto-track failed:", e instanceof Error ? e.message : String(e))
+        }
+        await sendTelegramAlert(`💬 Business card line text — ${header}\n"${escaped}"${trackedLine}`, {
           about: { kind: "relationship", relationshipId: who.id, phone: who.signedAs ?? from, line: "office" },
         })
         return new NextResponse(EMPTY_TWIML, { headers: { "Content-Type": "text/xml" } })
