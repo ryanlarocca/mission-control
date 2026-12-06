@@ -697,10 +697,13 @@ async function dueNow(sb) {
   }
   // Open questions that ran out the clock: re-judge with the fact that they never answered.
   const today = pacificDay()
-  const { data: waiting } = await sb.from("lead_verdicts").select("phone, through_at").eq("state", "waiting_on_them").lte("due_date", today)
+  const { data: waiting } = await sb.from("lead_verdicts").select("phone, through_at, judged_at").eq("state", "waiting_on_them").lte("due_date", today)
   for (const w of waiting || []) {
     const newest = latest.get(w.phone)
     if (newest && newest > w.through_at) continue // already queued above
+    // Once a day at most: a re-judge that still says "waiting" lands on today again, and without this the
+    // sweep would ask the model about the same person every 15 minutes (found in a dry run 2026-12-06).
+    if (w.judged_at && pacificDay(new Date(w.judged_at)) === today && Date.now() - Date.parse(w.judged_at) < 20 * 3600 * 1000) continue
     due.push({ phone: w.phone, hint: "Ryan's question went unanswered for 3 days — treat it as no answer." })
   }
   return due
