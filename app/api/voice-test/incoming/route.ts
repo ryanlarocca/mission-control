@@ -14,6 +14,9 @@ import {
   VOICE_TEST_VOICE,
   bakeoffOption,
   pickAuditionVoice,
+  companionBrief,
+  COMPANION_GREETING,
+  COMPANION_BACKEND_INSTRUCTIONS,
 } from "@/lib/voiceTest"
 import { watchCall } from "@/lib/voiceTestWatch"
 import { jackieScriptSetup } from "@/lib/jackieScriptV3"
@@ -110,7 +113,17 @@ export async function POST(request: Request) {
   // A script-test call (a menu digit) is never in coach mode: Ryan plays a
   // stranger from the first word, without having to say "coach mode off".
   const pick = testLine ? bakeoffOption(tags.pick) : null
-  const coach = testLine && caller === VOICE_TEST_OWNER_CELL && !pick
+  // Ryan's assistant demo (lib/voiceTest companionBrief): his cell on the
+  // test line, no menu digit, switch on → his assistant instead of Jackie.
+  let companion: string | null = null
+  if (testLine && caller === VOICE_TEST_OWNER_CELL && !pick) {
+    try {
+      companion = await companionBrief()
+    } catch (e) {
+      console.error(`[voice-test] companion lookup failed: ${e instanceof Error ? e.message : e}`)
+    }
+  }
+  const coach = testLine && caller === VOICE_TEST_OWNER_CELL && !pick && !companion
   const timing: string[] = []
   if (tags.line) timing.push(`line ${tags.line}`)
 
@@ -152,7 +165,10 @@ export async function POST(request: Request) {
       console.error(`[voice-test] returning-caller lookup failed: ${e instanceof Error ? e.message : e}`)
     }
   }
-  const instructions = setup.instructions + returning + (coach ? VOICE_TEST_COACH_NOTE : "")
+  const instructions = companion ?? setup.instructions + returning + (coach ? VOICE_TEST_COACH_NOTE : "")
+  const backendInstructions = companion ? COMPANION_BACKEND_INSTRUCTIONS : setup.backendInstructions
+  const greeting = companion ? COMPANION_GREETING : VOICE_TEST_GREETING
+  if (companion) timing.push("🧠 Ryan's assistant (demo)")
   const accept = (withVoice: string) =>
     fetch(`${OPENAI_BASE}/live/sessions/${encodeURIComponent(sessionId)}/accept`, {
       method: "POST",
@@ -168,11 +184,11 @@ export async function POST(request: Request) {
             responses: {
               model: VOICE_TEST_BACKEND_MODEL,
               reasoning: { effort: VOICE_TEST_BACKEND_EFFORT },
-              ...(setup.backendInstructions ? { instructions: setup.backendInstructions } : {}),
+              ...(backendInstructions ? { instructions: backendInstructions } : {}),
             },
           },
           input: [
-            { type: "message", role: "developer", content: [{ type: "input_text", text: VOICE_TEST_GREETING }] },
+            { type: "message", role: "developer", content: [{ type: "input_text", text: greeting }] },
           ],
         },
       }),
@@ -191,7 +207,8 @@ export async function POST(request: Request) {
   }
 
   timing.push(`accepted +${((Date.now() - t0) / 1000).toFixed(1)}s`)
-  waitUntil(watchCall({ sessionId, apiKey, t0, hop: 0, caller, twilioCallSid: tags.twilioCallSid ?? undefined, opener: { timing }, privateNotes: setup.newStyle, testLine }))
+  // The Jackie watcher (nudges, verdicts, alerts) is for her calls only.
+  if (!companion) waitUntil(watchCall({ sessionId, apiKey, t0, hop: 0, caller, twilioCallSid: tags.twilioCallSid ?? undefined, opener: { timing }, privateNotes: setup.newStyle, testLine }))
   // Lets a local observer (mini) attach its own sideband while debugging.
   waitUntil(
     Promise.resolve(

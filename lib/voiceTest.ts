@@ -357,3 +357,17 @@ export const VOICE_TEST_GREETING = `Pick up the phone now. Say only: "${VOICE_TE
 export const VOICE_TEST_OWNER_CELL = "+14085006293"
 // Our own Outbound line: where connect-check calls to the test line come from.
 export const VOICE_TEST_CHECK_CALLER = "+16502043247"
+
+// Ryan's personal voice assistant, DEMO (2026-12-05). When inbox_settings
+// key VOICE_COMPANION_KEY holds { on: true, brief: "<text>" }, a call from
+// Ryan's cell to the test line gets his assistant (the brief = notes from
+// the shared memory folder, written by Claude Code) instead of Jackie.
+// Turn off: set on=false (no deploy). No tools, no lookups: talk only.
+export const VOICE_COMPANION_KEY = "voice_companion"
+export async function companionBrief(): Promise<string | null> {
+  const { data } = await getLeadsClient().from("inbox_settings").select("value").eq("key", VOICE_COMPANION_KEY).maybeSingle()
+  const v = (data?.value ?? {}) as { on?: unknown; brief?: unknown }
+  return v.on === true && typeof v.brief === "string" && v.brief.trim() ? v.brief : null
+}
+export const COMPANION_GREETING = `Pick up the phone now. Say only: "Hey Ryan, what's up?" the way a friend answers, then stop and listen.`
+export const COMPANION_BACKEND_INSTRUCTIONS = `You are the background thinker for Ryan LaRocca's personal voice assistant on a private phone line. Ryan is the only caller. Help the voice answer his questions and think things through, using what the session already knows about him. Plain, short answers. Never interview him, never run a safety or identity check, never invent facts about his life; if you don't know, say so.`
