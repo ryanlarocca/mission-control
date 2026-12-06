@@ -68,10 +68,11 @@ export interface ClusterRow {
   deal_closed_at?: string | null
   offer_verbalized_at?: string | null
   temperature?: Temperature | null
+  recommended_followup_date?: string | null
 }
 
 const CLUSTER_COLS =
-  "id, created_at, twilio_number, caller_phone, email, gmail_thread_id, name, status, is_dnc, is_junk, status_set_by, status_set_at, became_lead_at, appointment_at, pending_at, deal_closed_at, offer_verbalized_at, temperature"
+  "id, created_at, twilio_number, caller_phone, email, gmail_thread_id, name, status, is_dnc, is_junk, status_set_by, status_set_at, became_lead_at, appointment_at, pending_at, deal_closed_at, offer_verbalized_at, temperature, recommended_followup_date"
 
 /** Every row of the person `row` belongs to — same keying as the card. */
 export async function fetchClusterRows(sb: SupabaseClient, row: { id: string; caller_phone: string | null; email: string | null; gmail_thread_id?: string | null }): Promise<ClusterRow[]> {
@@ -146,6 +147,11 @@ export interface PersonalTexts { inbound: number[]; outbound: number[] }
 
 export function decideQuietMove(rows: ClusterRow[], facts: ClusterFacts, now: number, personal?: PersonalTexts | null): { to: LeadStatus; rule: AutoRule; since: number } | null {
   if (facts.current !== "active" || facts.isDnc || facts.dealLocked) return null
+  // A callback date still ahead = an agreed "call me in January", not a
+  // seller who went quiet (a Cupertino seller, 2026-12-06: said "that
+  // would be great" to a January call, moved to Nurture 30 days later). The
+  // date decides; once it passes with nothing from them, the rule applies.
+  if (rows.some((r) => r.recommended_followup_date && Date.parse(r.recommended_followup_date) > now)) return null
   const inbound = [...rows.filter((r) => !isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.inbound ?? [])]
   const lastInbound = inbound.length ? Math.max(...inbound) : 0
   const outbound = [...rows.filter((r) => isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.outbound ?? [])]
@@ -265,10 +271,19 @@ export async function recordManualStatus(sb: SupabaseClient, leadId: string, fro
   const now = new Date().toISOString()
   await sb.from("leads").update({ status_set_by: "ryan", status_set_at: now }).eq("id", leadId)
   await sb.from("lead_status_events").insert({ lead_id: leadId, from_status: from, to_status: to, source: "ryan" })
-  if (to === "active") {
-    const { data: row } = await sb.from("leads").select("id, caller_phone, email, gmail_thread_id").eq("id", leadId).maybeSingle()
-    if (row) await stampBecameLead(sb, await fetchClusterRows(sb, row))
+  const { data: row } = await sb.from("leads").select("id, caller_phone, email, gmail_thread_id").eq("id", leadId).maybeSingle()
+  if (!row) return
+  const rows = await fetchClusterRows(sb, row)
+  // The card can edit a row that isn't the person's status row (Follow Ups
+  // sends its representative row). The rules read the anchor, so Ryan's
+  // choice has to land there too — a Palo Alto seller 2026-11-11: marked Dead on
+  // the card, the anchor stayed Active, the quiet sweep moved her to Nurture.
+  const anchor = statusAnchor(rows)
+  if (anchor && anchor.id !== leadId) {
+    const { error } = await sb.from("leads").update({ status: to, status_set_by: "ryan", status_set_at: now }).eq("id", anchor.id)
+    if (error) console.error("[lead-status] anchor mirror failed:", error.message)
   }
+  if (to === "active") await stampBecameLead(sb, rows)
 }
 
 /** After any new call / text / email on a person: read the history and move

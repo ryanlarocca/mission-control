@@ -81,6 +81,14 @@ describe("decideQuietMove", () => {
     const rows = [inbound("a", 40 * DAY, { status: "active" }), outbound("b", 35 * DAY), inbound("c", 33 * DAY, { status: "active" })]
     expect(decideQuietMove(rows, facts(rows), NOW)).toBeNull()
   })
+  it("a callback date still ahead → nothing (agreed January call)", () => {
+    const rows = [inbound("a", 40 * DAY, { status: "active" }), outbound("b", 31 * DAY, { recommended_followup_date: new Date(NOW + 30 * DAY).toISOString().slice(0, 10) })]
+    expect(decideQuietMove(rows, facts(rows), NOW)).toBeNull()
+  })
+  it("a callback date that has passed → the rule applies", () => {
+    const rows = [inbound("a", 40 * DAY, { status: "active", recommended_followup_date: new Date(NOW - 2 * DAY).toISOString().slice(0, 10) }), outbound("b", 31 * DAY)]
+    expect(decideQuietMove(rows, facts(rows), NOW)?.to).toBe("nurture")
+  })
   it("Ryan never reached out → nothing (Follow Ups owns it)", () => {
     const rows = [inbound("a", 60 * DAY, { status: "active" })]
     expect(decideQuietMove(rows, facts(rows), NOW)).toBeNull()
