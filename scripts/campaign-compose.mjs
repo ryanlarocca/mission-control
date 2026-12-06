@@ -106,11 +106,13 @@ const AGENTS_LINE_DISPLAY = "(650) 910-4007"
  * /email-campaign regenerate buttons (lib/campaignRegenerate.ts).
  */
 export const LIVE_PITCH_VARIANT = "D"
-// The two subjects that drew replies (Ryan 2026-12-06: keep the winners,
-// drop "quick question" and "cash buyer for rough listings").
+// The three subjects that drew replies Oct-Dec 2026 (about 1.5% each; Ryan
+// 2026-12-06: keep all three and collect more data, drop only "cash buyer
+// for rough listings" at 0.5%).
 export const T1_SUBJECT_POOL = [
   "Buying in the South Bay again",
   "anything stuck on your desk?",
+  "quick question",
 ]
 /** Deterministic per contact so a regenerate keeps the same subject. */
 export function pickSubject(contactId, pool = T1_SUBJECT_POOL) {
