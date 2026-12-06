@@ -27,26 +27,54 @@ const apnKey = (s) => String(s || "").replace(/\D/g, "")
 const int = (v) => { const n = Number(String(v ?? "").replace(/,/g, "").trim()); return Number.isFinite(n) && n > 0 ? Math.round(n) : null }
 const dec = (v) => { const n = Number(String(v ?? "").trim()); return Number.isFinite(n) && n > 0 ? n : null }
 
+// Ryan 2026-12-06: a blank is fine, a wrong number is not. Facts come from the
+// building the letter NAMES (matched on its street address among the owner's
+// parcels), never just the first parcel in the list (that put another
+// building's size on 593 pages). Units show only when the county's use code
+// agrees with the count; anything doubtful stays blank.
 const vendor = new Map()
 for (const f of raws) for (const r of rows(f)) vendor.set(apnKey(r["Parcel Number"]), r)
+const addrKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim()
+
+export function unitsAgree(useDesc, n) {
+  if (!n) return null
+  const d = String(useDesc || "").toLowerCase()
+  if (d.startsWith("duplex")) return n === 2 ? n : null
+  if (d.startsWith("triplex")) return n === 3 ? n : null
+  if (d.startsWith("quadruplex")) return n === 4 ? n : null
+  if (d.includes("100+")) return n >= 100 ? n : null
+  if (d.includes("5+")) return n >= 5 ? n : null
+  if (d.includes("fewer than 5")) return n >= 2 && n <= 4 ? n : null
+  if (d.includes("multi-family") || d.includes("apartments")) return n >= 2 ? n : null
+  return null
+}
 
 const letters = rows(master).filter((r) => r.code)  // seeds too: their pages show the table like a real letter
 const facts = new Map()
-let missing = 0
+let missing = 0, ambiguous = 0, unitsBlanked = 0
 for (const r of letters) {
-  const main = String(r.parcels || "").split(/[;|,]/)[0]
-  const v = vendor.get(apnKey(main))
-  if (!v) { missing++; continue }
-  const year = int(v["Year Built"])
+  const want = addrKey(r.property_address)
+  const hits = String(r.parcels || "").split(";").map((p) => vendor.get(apnKey(p))).filter((v) => v && addrKey(v["Full Site Address"]) === want)
+  if (!hits.length) { missing++; continue }
+  // same field on every matched parcel, else blank (a building split over parcels)
+  const same = (k, fn) => { const vals = hits.map((v) => fn(v[k])); return vals.every((x) => x === vals[0]) ? vals[0] : null }
+  const year = same("Year Built", int)
+  let units = null, building = null
+  if (hits.length === 1) {
+    building = int(hits[0]["Building Area"])
+    units = unitsAgree(hits[0]["Use Code Description"], int(hits[0]["Number of Units"]))
+    if (int(hits[0]["Number of Units"]) && units === null) unitsBlanked++
+  } else ambiguous++
   facts.set(r.record_id, {
-    parcel_number: v["Parcel Number"],
-    lot_sqft: int(v["Lot Area SQFT"]),
-    building_sqft: int(v["Building Area"]),
+    parcel_number: hits[0]["Parcel Number"],
+    lot_sqft: same("Lot Area SQFT", int),
+    building_sqft: building,
     year_built: year && year >= 1800 && year <= new Date().getFullYear() ? year : null,
-    units: int(v["Number of Units"]),
-    stories: dec(v["Number of Stories"]),
+    units,
+    stories: same("Number of Stories", dec),
   })
 }
+console.log(`named building found on several parcels (units + size left blank): ${ambiguous} · units blanked (code disagrees): ${unitsBlanked}`)
 const filled = (k) => [...facts.values()].filter((f) => f[k] !== null).length
 console.log(`letters with a code: ${letters.length} · facts found: ${facts.size} · no vendor row: ${missing}`)
 for (const k of ["lot_sqft", "building_sqft", "year_built", "units", "stories"]) console.log(`  ${k}: ${filled(k)} (${Math.round((100 * filled(k)) / Math.max(facts.size, 1))}%)`)
