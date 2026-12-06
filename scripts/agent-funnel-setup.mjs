@@ -150,8 +150,10 @@ async function launch() {
   say(`sender: ${cold.email} → rung 0 (${cold.ramp[0]}/day), un-paused; email #2 sends without a daily approval tap; round 1 starts today`)
   if (!apply) { say("\nDRY RUN — nothing written. Add --apply to launch."); return }
   for (const t of [1, 2]) {
-    const { error } = await sb.from("campaign_templates").upsert({ touch_number: t, label: `Cold email #${t} (round 1, 2026-12)`, subject: copy[String(t)].subject.trim(), body: copy[String(t)].body.trim(), updated_at: nowIso() }, { onConflict: "touch_number" })
+    // The rows for #1 and #2 already exist (and carry a required day_offset), so update in place.
+    const { data: done, error } = await sb.from("campaign_templates").update({ label: `Cold email #${t} (round 1, 2026-12)`, subject: copy[String(t)].subject.trim(), body: copy[String(t)].body.trim(), updated_at: nowIso() }).eq("touch_number", t).select("touch_number")
     if (error) throw new Error(`template ${t}: ${error.message}`)
+    if (!done?.length) throw new Error(`template ${t}: no row to update`)
   }
   for (let i = 0; i < reset.length; i += 200) {
     const { error } = await sb.from("campaign_contacts").update({ touch_number: 0, next_touch_at: nowIso(), updated_at: nowIso() }).in("id", reset.slice(i, i + 200).map((c) => c.id))
