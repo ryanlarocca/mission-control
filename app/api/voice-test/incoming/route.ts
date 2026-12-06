@@ -116,7 +116,8 @@ export async function POST(request: Request) {
   // Ryan's assistant demo (lib/voiceTest companionBrief): his cell on the
   // test line, no menu digit, switch on → his assistant instead of Jackie.
   let companion: string | null = null
-  if (testLine && caller === VOICE_TEST_OWNER_CELL && !pick) {
+  // Our own outbound line gets it too, so a test call can prove it picks up.
+  if (testLine && (caller === VOICE_TEST_OWNER_CELL || caller === VOICE_TEST_CHECK_CALLER) && !pick) {
     try {
       companion = await companionBrief()
     } catch (e) {
