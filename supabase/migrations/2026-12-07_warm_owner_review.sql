@@ -62,4 +62,6 @@ do $$ begin
   end if;
 end $$;
 
+alter table public.warm_owner_review add column if not exists why text;  -- plain reason for the suggestion
+
 alter table public.warm_owner_review enable row level security;

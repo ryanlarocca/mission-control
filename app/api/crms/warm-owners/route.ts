@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic"
 export const revalidate = 0
 
 const PICKS = new Set(["cut", "cold", "warm", "vip"])
-const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, decision, decided_at"
+const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, why, decision, decided_at"
 
 export async function GET() {
   try {

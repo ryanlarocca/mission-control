@@ -34,11 +34,16 @@ const lines = JSON.parse(read("data/warm-2026-12-06/warm-lines.json"))
 const facts = JSON.parse(read("data/warm-2026-12-06/facts.json"))
 const findings = JSON.parse(read("data/audit-2026-12-07/warm_findings.json"))
 const finds = read("data/warm-2026-12-06/ADDRESS_FINDS_2026-12-06.md")
+// Round 1 of the 12-6 address search: [#, card name, card property, owner on title, mail to, matched property, name check]
+const found59 = JSON.parse(read("data/warm-2026-12-06/found59.json"))
 
 // ── His calls on 12-6 / 12-7 that the 12-6 files don't carry yet (numbers only).
 const LEAVE_OFF = new Set([40])                 // 12-7: "just delete" him — off both lists, not on the page
 const DROPPED_12_6 = new Set([4, 6])            // 12-6: dropped from warm (no address of their own)
 const MAIL_TO_PROPERTY = new Set([105, 118, 123]) // 12-6: their own home → mail the property
+// 12-6, "owner on title is someone else" (15 checked): removed from warm / kept.
+const REMOVED_12_6 = new Set([9, 47, 51, 66, 71, 73, 91, 108, 112, 113])
+const KEPT_12_6 = new Set([29, 75, 79, 86, 97])
 
 // ── Mailing addresses found 12-6 (both tables in ADDRESS_FINDS): # → { mail, title }
 const found = new Map()
@@ -113,17 +118,33 @@ for (const p of people) {
 
   let mails = p.off ? (f?.mailing_address || null) : p.mails_to || null
   let onTitle = null
+  const r1 = found59.find(x => Number(x[0]) === num)
+  if (r1 && r1[4]) { mails = `${r1[4]} (found 12-6 in our past lists)`; onTitle = String(r1[3] || "").trim() || null }
   const fd = found.get(num)
-  if (fd) { mails = `${fd.mail} (found 12-6)`; onTitle = fd.title || null }
+  if (fd) { mails = `${fd.mail} (found 12-6)`; onTitle = fd.title || onTitle }
   if (MAIL_TO_PROPERTY.has(num)) { mails = `the property (your call 12-6: it's their own home)`; }
 
-  let suggestion
-  if (section === "vip") suggestion = "vip"
-  else if (section === "off") suggestion = /regular mailing pool/i.test(p.send || "") ? "cold" : "cut"
-  else suggestion = p.status === "RED" ? "cut" : "warm"
-  if (DROPPED_12_6.has(num)) { suggestion = "cut"; notes.push("You dropped this one on 12-6.") ; tags.add("Dropped 12-6") }
-  if (a?.tags.has("Taken off warm 12-6")) suggestion = "cold"
-  if (a?.tags.has("Listed for sale")) suggestion = "cut"
+  // Suggestion = what the 12-6 plan does today, with his own calls on top.
+  // `why` says which rule set it, in plain words (the yellow line is the
+  // 12-6 drafting question, not the reason).
+  let suggestion, why
+  if (section === "vip") { suggestion = "vip"; why = "VIP on your sheet." }
+  else if (section === "off") {
+    const back = /regular mailing pool/i.test(p.send || "")
+    suggestion = back ? "cold" : "cut"
+    why = back ? `Off the warm letter on your sheet ("${p.group}"), back to the regular big-list letter.`
+      : /do-not-contact/i.test(p.send || "") ? "Marked do-not-contact." : `Off the warm letter on your sheet ("${p.group}").`
+  } else if (p.status === "RED") { suggestion = "cut"; why = "The 12-6 letter check said don't mail it as is (reason in yellow)." }
+  else { suggestion = "warm"; why = section === "missing" ? "Answered a mailer but wasn't on your sheet; a warm letter is drafted." : "On your sheet for a warm letter." }
+  if (DROPPED_12_6.has(num)) { suggestion = "cut"; why = "You dropped this one on 12-6."; tags.add("Dropped 12-6") }
+  if (REMOVED_12_6.has(num)) {
+    suggestion = a?.tags.has("Taken off warm 12-6") ? "cold" : "cut"
+    why = `You took this one off warm on 12-6: the owner on title is someone else${onTitle ? ` (${onTitle})` : ""}.` +
+      (suggestion === "cold" ? " Its big-list letter goes back in." : "")
+    tags.add("Not on title?")
+  }
+  if (KEPT_12_6.has(num)) { suggestion = "warm"; why = `You kept this one on 12-6 although the title shows ${onTitle || "another name"}.`; tags.add("Not on title?") }
+  if (a?.tags.has("Listed for sale")) { suggestion = "cut"; why = "Listed for sale." }
   if (p.off && p.flag) tags.add("Group looks wrong")
   if (!p.off && p.status === "RED") tags.add("Don't mail as is")
   if (!p.off && p.status === "YELLOW") tags.add("One question")
@@ -149,6 +170,7 @@ for (const p of people) {
     group_name: p.group || null,
     status: p.status || null,
     suggestion,
+    why,
   })
 }
 
@@ -172,6 +194,7 @@ if (suite.length) {
       on_title: null, summary: "Big-list owner, never answered a mailer.", said: null, question: null, flag: null,
       note: `Big-list letter ${id}. Pulled on 12-6 only because it shares a suite with warm #93's office. If they're the same family/office, leave them out (Cut); if they're a separate client of that office, put the big-list letter back (Cold).`,
       tags: ["Suite-mate of #93"], big_list_ids: [id], group_name: null, status: null, suggestion: null,
+      why: "No suggestion: depends on whether they're the same office as #93.",
     })
   }
 }

@@ -31,14 +31,15 @@ interface Row {
   group_name: string | null
   status: string | null
   suggestion: Pick | null
+  why: string | null
   decision: Pick | null
 }
 
 // Tags that mean "look at this one before the rebuild" (night audit 12-7 + his 12-6 calls).
-const CHECK_TAGS = new Set(["Also in the big list", "Open question", "Taken off warm 12-6", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
+const CHECK_TAGS = new Set(["Not on title?", "Also in the big list", "Open question", "Taken off warm 12-6", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
 type View = "check" | Section | "all"
 const VIEWS: { key: View; label: string; blurb: string }[] = [
-  { key: "check", label: "Check these", blurb: "From last night's audit: warm people who also have a big-list letter, owners taken off warm on 12-6 who got no letter at all, groups that look wrong, Ron, and the two suite-mates of #93." },
+  { key: "check", label: "Check these", blurb: "Owners you took off (or kept) on 12-6 because the title showed another name, and from last night's audit: warm people who also have a big-list letter, owners taken off warm on 12-6 who got no letter at all, groups that look wrong, Ron, and the two suite-mates of #93." },
   { key: "vip", label: "VIP", blurb: "The VIP letters, written one at a time." },
   { key: "regular", label: "Warm letter", blurb: "On the 12-6 plan for a warm letter." },
   { key: "missing", label: "Found missing", blurb: "Answered a mailer but weren't on your sheet. Found 12-6." },
@@ -219,9 +220,10 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
                   {r.on_title && <><span className="text-zinc-600"> · </span><span className="text-zinc-500">On title:</span> {r.on_title}</>}
                 </p>
                 {r.summary && <p className="text-xs text-zinc-200">{r.summary}</p>}
+                {r.why && <p className="text-xs text-sky-300/90"><span className="text-zinc-500">Why {r.suggestion ? PICK_LABEL[r.suggestion] : "no suggestion"}:</span> {r.why}</p>}
                 {r.said && <p className="text-xs text-zinc-500 italic line-clamp-2">&ldquo;{r.said}&rdquo;</p>}
-                {r.question && <p className="text-xs text-amber-300/90">{r.question}</p>}
-                {r.flag && <p className="text-xs text-amber-300/90">{r.flag}</p>}
+                {r.question && <p className="text-xs text-amber-300/90"><span className="text-zinc-500">12-6 letter question:</span> {r.question}</p>}
+                {r.flag && <p className="text-xs text-amber-300/90"><span className="text-zinc-500">12-6 sheet check:</span> {r.flag}</p>}
                 {r.note && <p className="text-[11px] text-zinc-500">{r.note}</p>}
               </div>
               <div className="flex gap-1.5 shrink-0">
