@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server"
-import { getLeadsClient, sendTelegramAlert } from "@/lib/leads"
+import { getLeadsClient, isOwnedNumber, sendTelegramAlert } from "@/lib/leads"
 import { dncListFields } from "@/lib/dnc"
 import { linkMailRecordToCluster, type MailMatchMethod } from "@/lib/mailMatch"
 import { displayPhone, escHtml, letterFormLines, letterVersion } from "@/lib/scan"
@@ -26,7 +26,7 @@ export function liveEffects(origin: string): ScanEffects {
     // A scan makes a card (lib/scanCard, 2026-12-06) — real letters only.
     scanCard: (record, opts) => ensureScanCard(getLeadsClient(), record, opts),
     checkback: (record, when, now, opts) => applyCheckback(getLeadsClient(), record, when, now, opts),
-    checkbackContact: (record, contact, now, opts) => applyCheckbackContact(getLeadsClient(), record, contact, now, opts),
+    checkbackContact: (record, contact, now, opts) => applyCheckbackContact(getLeadsClient(), record, contact, now, { ...opts, isOwnedNumber }),
     markScanCardsDnc: record => markScanCardsDnc(getLeadsClient(), record.id),
   }
 }

@@ -358,7 +358,7 @@ export async function applyCheckbackContact(
   record: ScanRecord,
   contact: CheckbackContact,
   now: Date,
-  opts: { optedOut?: boolean } = {}
+  opts: { optedOut?: boolean; isOwnedNumber?: (phone: string) => boolean } = {}
 ): Promise<{ ok: boolean; lead: CardLead | null; lines: string[] }> {
   const cb = await applyCheckback(sb, record, contact.when, now, opts)
   const lines = [cb.line]
@@ -370,7 +370,11 @@ export async function applyCheckbackContact(
   const { data: cur } = await sb.from("leads").select(CARD_COLS).eq("id", cb.lead.id).maybeSingle()
   const row = cur as CardRow | null
   if (!row) return { ok: false, lead: cb.lead, lines: [...lines, "⚠️ Card vanished before the details could be saved."] }
-  const { isOwnedNumber } = await import("./leads")
+  // The "is this one of our own lines" check is handed in by the server
+  // caller (app/api/scan/effects.ts): importing lib/leads here would drag
+  // server-only code (gmail) into the Leads tab's browser bundle through
+  // lib/mailMatch, which broke the 12-6 production build.
+  const isOwnedNumber = opts.isOwnedNumber ?? (() => false)
   let phone = contact.phone && !isOwnedNumber(contact.phone) ? contact.phone : null
   if (phone && row.caller_phone && row.caller_phone !== phone) {
     lines.push(`⚠️ The card already has ${row.caller_phone} — ${phone} is in this alert only.`)

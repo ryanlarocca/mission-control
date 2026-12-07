@@ -20,6 +20,7 @@ import {
   scanCardInsert,
 } from "@/lib/scanCard"
 import { parseLetterForm } from "@/lib/scan"
+import { isOwnedNumber } from "@/lib/leads"
 import { memorySupabase } from "./fixtures/memorySupabase"
 
 // "A scan makes a card" (owner, 2026-12-06) — lib/scanCard against an
@@ -222,7 +223,7 @@ describe("check-back on the card", () => {
 
   it("the mini form never stores one of our own numbers as their phone", async () => {
     const m = db()
-    const r = await applyCheckbackContact(m.sb, record, { when: "3m", name: "Lee Example", phone: LINE_B, property: null, note: null }, NOW)
+    const r = await applyCheckbackContact(m.sb, record, { when: "3m", name: "Lee Example", phone: LINE_B, property: null, note: null }, NOW, { isOwnedNumber })
     expect(r.ok).toBe(true)
     expect(m.tables.leads[0].caller_phone).toBeNull()
   })
