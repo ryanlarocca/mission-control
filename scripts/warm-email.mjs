@@ -150,6 +150,8 @@ async function build({ round, start, end, limit, apply }) {
   const cards = await all(client, "relationships", "id, name, email, notes, status, ladder, category", (q) => q.eq("ladder", "C").eq("category", "Agent").eq("status", "active").not("email", "is", null))
   const existing = new Set((await all(client, "warm_emails", "id, relationship_id", (q) => q.eq("round", round))).map((r) => r.relationship_id))
   const supp = new Set((await all(client, "suppression", "id, email")).map((s) => lc(s.email)).filter(Boolean))
+  // An address the campaign already knows is dead or opted out (bounced, unsubscribed…) is skipped too.
+  for (const c of await all(client, "campaign_contacts", "id, email, status", (q) => q.in("status", ["bounced", "bad_email", "unsubscribed", "suppressed", "invalid"]))) if (c.email) supp.add(lc(c.email))
   const since = new Date(Date.now() - 7 * 86400000).toISOString()
   const recent = new Set((await all(client, "relationship_touches", "id, relationship_id", (q) => q.gte("occurred_at", since))).map((t) => t.relationship_id))
   const seenEmail = new Set()
@@ -254,7 +256,7 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
     try {
       const res = await gmail.users.messages.send({ userId: "me", requestBody: { raw: b64url(buildMime({ to: r.email, subject: r.subject, body: r.body, header: ROUNDS[r.round]?.header })) } })
       await client.from("warm_emails").update({ status: "sent", sent_at: new Date().toISOString(), gmail_message_id: res.data.id, gmail_thread_id: res.data.threadId, updated_at: new Date().toISOString() }).eq("id", r.id)
-      await ensureReplyContact(client, r, card)
+      await ensureReplyContact(client, r, card, res.data.threadId)
       await client.from("relationship_touches").insert({ relationship_id: r.relationship_id, modality: "email", action: "sent", message: `${r.subject}\n${r.body}`.slice(0, 4000), category_at_touch: "Agent", tier_at_touch: "C", gmail_message_id: res.data.id, gmail_thread_id: res.data.threadId })
       sent.push({ email: r.email, name: card.name })
     } catch (e) {
@@ -270,12 +272,15 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
 /** A reply to a warm email is matched by the sender's address on campaign_contacts
  * (lib/campaignInbox.ts) — make sure one exists. Paused + card C, so the cold
  * engine never picks it up (it also checks the card's lane). */
-async function ensureReplyContact(client, r, card) {
+// The thread id goes on the contact too: a bounce notice lands in the same
+// Gmail thread and is matched by it (findContactByThread), so a dead warm
+// address gets marked bounced and the next round's build leaves it out.
+async function ensureReplyContact(client, r, card, threadId) {
   const { data: hit } = await client.from("campaign_contacts").select("id").eq("email", lc(r.email)).limit(1)
-  if (hit?.length) return
+  if (hit?.length) { await client.from("campaign_contacts").update({ gmail_thread_id: threadId, updated_at: new Date().toISOString() }).eq("id", hit[0].id); return }
   const name = String(card.name ?? "").trim() || r.email
   const [first, ...rest] = name.split(/\s+/)
-  await client.from("campaign_contacts").insert({ name, first_name: first || null, last_name: rest.join(" ") || null, email: lc(r.email), status: "paused", touch_number: 0, cohort: "warm", relationship_id: r.relationship_id, import_flags: ["warm-email"], raw: { imported_from: "warm-email", round: r.round } })
+  await client.from("campaign_contacts").insert({ name, first_name: first || null, last_name: rest.join(" ") || null, email: lc(r.email), status: "paused", touch_number: 0, cohort: "warm", gmail_thread_id: threadId, relationship_id: r.relationship_id, import_flags: ["warm-email"], raw: { imported_from: "warm-email", round: r.round } })
 }
 
 // ── CLI ─────────────────────────────────────────────────────────────────────
