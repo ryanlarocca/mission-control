@@ -1,5 +1,5 @@
 {
-  "_comment": "Letter scan page (lrghomes.com/q/<code>) settings, keyed by the PARENT campaign id. A campaign without its own entry uses `default`. `lines` = the number printed on each letter version (call and text go to the same line). `email` = the address the page shows (Email button + Copy) and the thank-you email's From, a send-as alias on `email_mailbox`. `text_body` fills {address} with the building's street address. The video is a stand-in until the real one is shot. Read by lib/scan.ts (briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md). Alerts: `alerts` false turns every Telegram alert off for that campaign; `alert_events` lists the kinds that are sent (scan, video_complete, tap_option, checkback, form_submit, optout, tap_call, tap_text, cold_feet, second_device) — drop a name to silence it. Do-not-contact writes and leads still happen with alerts off.",
+  "_comment": "Letter scan page (lrghomes.com/q/<code>) settings, keyed by the PARENT campaign id. A campaign without its own entry uses `default`. `lines` = the number printed on each letter version (call and text go to the same line). `email` = the address the page shows (Email button + Copy) and the thank-you email's From, a send-as alias on `email_mailbox`. `text_body` fills {address} with the building's street address. The video is a stand-in until the real one is shot. Read by lib/scan.ts (briefs/BRIEF_MF_JAN27_LIST_AND_SCAN_PAGE_2026-12-03.md). Alerts: `alerts` false turns every Telegram alert off for that campaign; `alert_events` lists the kinds that are sent (scan, video_complete, tap_option, checkback, checkback_contact, form_submit, optout, tap_call, tap_text, cold_feet, second_device) — drop a name to silence it. Do-not-contact writes and leads still happen with alerts off.",
   "default": {
     "lines": {
       "A": "+16504364279",
@@ -21,6 +21,7 @@
       "video_complete",
       "tap_option",
       "checkback",
+      "checkback_contact",
       "form_submit",
       "optout",
       "tap_call",
@@ -52,6 +53,7 @@
         "video_complete",
         "tap_option",
         "checkback",
+        "checkback_contact",
         "form_submit",
         "optout",
         "tap_call",

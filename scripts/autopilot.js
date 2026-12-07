@@ -737,7 +737,7 @@ async function runAutopilot(sb, deps) {
   return stats
 }
 
-module.exports = { runAutopilot, renderTouch, renderEmail, renderFor, isEmailPerson, emailSubject, withSignature, emailMailbox, nextDue, personFacts, season, inSendWindow, firstName, streetPhrase, pacificDay, personalTexts, editedTag, LAST_TOUCH, SCHEDULE_DAYS, MAX_WRITES_PER_PASS }
+module.exports = { runAutopilot, fetchAutopilotLeads, renderTouch, renderEmail, renderFor, isEmailPerson, emailSubject, withSignature, emailMailbox, nextDue, personFacts, season, inSendWindow, firstName, streetPhrase, pacificDay, personalTexts, editedTag, LAST_TOUCH, SCHEDULE_DAYS, MAX_WRITES_PER_PASS }
 
 // ─── CLI: preview ───────────────────────────────────────────────────────────
 

@@ -7,7 +7,7 @@ import {
   Phone, PhoneOutgoing, Voicemail, MessageSquare, ClipboardList, ChevronDown, ChevronRight,
   Loader2, RefreshCw, Send, Check, Mail, Trash2, Bot, Clock, X,
   Sparkles, PhoneOff, Ban, ShieldOff, Zap, Wand2, Pencil, Search, SlidersHorizontal,
-  Maximize2, Hourglass, Smartphone, Copy,
+  Maximize2, Hourglass, Smartphone, Copy, QrCode,
 } from "lucide-react"
 import { CallScriptPanel } from "./CallScriptPanel"
 import { LetterScansSection } from "./LetterScans"
@@ -39,6 +39,7 @@ import {
 type LeadType =
   | "call" | "voicemail" | "sms" | "form" | "email"
   | "drip_imessage" | "drip_email"
+  | "scan" // card made from a scanned letter (lib/scanCard)
 type Temperature = "hot" | "warm" | "cold"
 type SourceType = "direct_mail" | "google_ads" | "website"
 
@@ -181,7 +182,8 @@ function creditDoorLabel(l: Lead): string | null {
 function isOutbound(l: Lead): boolean {
   // A form submission is always the lead talking — older website form rows
   // were written with no twilio_number and rendered as "YOU".
-  return !l.twilio_number && l.lead_type !== "form"
+  // A letter-scan card (lib/scanCard) isn't Ryan reaching out either.
+  return !l.twilio_number && l.lead_type !== "form" && l.lead_type !== "scan"
 }
 
 interface LeadGroup {
@@ -324,6 +326,9 @@ const SOURCE_BADGE: Record<string, string> = {
   "Outbound":   "bg-teal-900/60 text-teal-200",
   "Office — Ryan": "bg-zinc-700 text-zinc-200",
   "Office — Info": "bg-zinc-700 text-zinc-200",
+  // Card made from a scanned letter (lib/scanCard) and the warm letter line (lib/warmLine).
+  "Letter scan":   "bg-indigo-900/60 text-indigo-200",
+  "WARM-JAN-2027": "bg-amber-900/60 text-amber-200",
   Unknown:      "bg-zinc-800 text-zinc-400",
 }
 
@@ -347,6 +352,7 @@ const TYPE_ICON: Record<LeadType, typeof Phone> = {
   email:         Mail,
   drip_imessage: Bot,
   drip_email:    Bot,
+  scan:          QrCode,
 }
 
 const STATUS_LABEL: Record<LeadStatus, string> = {

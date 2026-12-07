@@ -235,6 +235,10 @@ async function fetchUnansweredReplies(sb: Sb): Promise<Map<string, ReplyHit>> {
     .from("leads")
     .select("caller_phone, email, created_at, lead_type, twilio_number, message, ai_summary")
     .gte("created_at", since)
+    // Cards made from scanned letters (lib/scanCard) are neither a reply nor
+    // Ryan answering — and a busy scan week must not push real replies past
+    // the row cap.
+    .or("lead_type.is.null,lead_type.neq.scan")
     .order("created_at", { ascending: true })
     .limit(1000)
   if (error) throw new Error(`reply query failed: ${error.message}`)

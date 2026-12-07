@@ -5,6 +5,7 @@ import { linkMailRecordToCluster, type MailMatchMethod } from "@/lib/mailMatch"
 import { displayPhone, escHtml, letterFormLines, letterVersion } from "@/lib/scan"
 import type { LetterForm, ScanPageSettings, ScanRecord } from "@/lib/scan"
 import type { ScanEffects } from "@/lib/scanServer"
+import { applyCheckback, applyCheckbackContact, ensureScanCard, markScanCardsDnc } from "@/lib/scanCard"
 
 // The live side effects behind /api/scan/event and /api/scan/sweep (not a
 // route: Next only serves route.ts files).
@@ -22,6 +23,11 @@ export function liveEffects(origin: string): ScanEffects {
       sendTelegramAlert(text, { about: lead ? { kind: "lead", leadId: lead.id, phone: lead.caller_phone } : null }),
     addDoNotContact: addScanOptOut,
     createLead: (record, form, settings) => createScanLead(origin, record, form, settings),
+    // A scan makes a card (lib/scanCard, 2026-12-06) — real letters only.
+    scanCard: (record, opts) => ensureScanCard(getLeadsClient(), record, opts),
+    checkback: (record, when, now, opts) => applyCheckback(getLeadsClient(), record, when, now, opts),
+    checkbackContact: (record, contact, now, opts) => applyCheckbackContact(getLeadsClient(), record, contact, now, opts),
+    markScanCardsDnc: record => markScanCardsDnc(getLeadsClient(), record.id),
   }
 }
 

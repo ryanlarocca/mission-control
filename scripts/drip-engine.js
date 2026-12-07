@@ -2094,6 +2094,7 @@ async function main() {
 // that want to re-use the engine's prompt + signal helpers without running
 // the full hourly pass.
 module.exports = {
+  fetchEligibleLeads,
   critiqueTouch,
   recordDripDraft,
   markDripDraftSent,

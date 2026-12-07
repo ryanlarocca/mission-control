@@ -393,6 +393,11 @@ export async function POST(request: Request) {
         try {
           const { autoLinkMailRecord } = await import("@/lib/mailMatch")
           await autoLinkMailRecord(sb, insertedRow.id)
+          // Not placed yet, but a letter page tapped Call for this line in the
+          // last 10 minutes (exactly one letter): that letter (lib/scanCard).
+          // The second pass credits it and joins the letter's scan card.
+          const { linkByRecentTap } = await import("@/lib/scanCard")
+          if (await linkByRecentTap(sb, insertedRow.id, twilioNumber, "call")) await autoLinkMailRecord(sb, insertedRow.id)
         } catch (e) {
           console.warn("[voice] mail-record link failed:", e instanceof Error ? e.message : String(e))
         }

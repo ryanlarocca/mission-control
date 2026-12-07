@@ -69,10 +69,16 @@ export interface ClusterRow {
   offer_verbalized_at?: string | null
   temperature?: Temperature | null
   recommended_followup_date?: string | null
+  lead_type?: string | null
 }
 
 const CLUSTER_COLS =
-  "id, created_at, twilio_number, caller_phone, email, gmail_thread_id, name, status, is_dnc, is_junk, status_set_by, status_set_at, became_lead_at, appointment_at, pending_at, deal_closed_at, offer_verbalized_at, temperature, recommended_followup_date"
+  "id, created_at, twilio_number, caller_phone, email, gmail_thread_id, name, status, is_dnc, is_junk, status_set_by, status_set_at, became_lead_at, appointment_at, pending_at, deal_closed_at, offer_verbalized_at, temperature, recommended_followup_date, lead_type"
+
+// The card made from a scanned letter (lib/scanCard, lead_type 'scan') is
+// neither the person talking nor Ryan reaching out: never a timestamp for
+// the quiet rule or temperature cooling.
+const talked = (rows: ClusterRow[]) => rows.filter((r) => r.lead_type !== "scan")
 
 /** Every row of the person `row` belongs to — same keying as the card. */
 export async function fetchClusterRows(sb: SupabaseClient, row: { id: string; caller_phone: string | null; email: string | null; gmail_thread_id?: string | null }): Promise<ClusterRow[]> {
@@ -152,9 +158,9 @@ export function decideQuietMove(rows: ClusterRow[], facts: ClusterFacts, now: nu
   // would be great" to a January call, moved to Nurture 30 days later). The
   // date decides; once it passes with nothing from them, the rule applies.
   if (rows.some((r) => r.recommended_followup_date && Date.parse(r.recommended_followup_date) > now)) return null
-  const inbound = [...rows.filter((r) => !isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.inbound ?? [])]
+  const inbound = [...talked(rows).filter((r) => !isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.inbound ?? [])]
   const lastInbound = inbound.length ? Math.max(...inbound) : 0
-  const outbound = [...rows.filter((r) => isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.outbound ?? [])]
+  const outbound = [...talked(rows).filter((r) => isOutbound(r)).map((r) => new Date(r.created_at).getTime()), ...(personal?.outbound ?? [])]
   const chases = outbound.filter((t) => t > lastInbound)
   if (chases.length === 0) return null // Ryan never reached out — Follow Ups owns it
   let since = Math.min(...chases)
@@ -417,7 +423,7 @@ export function decideCooling(
   const newestFirst = [...rows].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
   const chip = newestFirst.find((r) => r.temperature) // the row the card's chip reads
   if (!chip || (chip.temperature !== "hot" && chip.temperature !== "warm")) return null
-  const heard = [...rows.filter((r) => !isOutbound(r)).map((r) => Date.parse(r.created_at)), ...(personal?.inbound ?? [])]
+  const heard = [...talked(rows).filter((r) => !isOutbound(r)).map((r) => Date.parse(r.created_at)), ...(personal?.inbound ?? [])]
   const since = heard.length ? Math.max(...heard) : Date.parse(newestFirst[newestFirst.length - 1].created_at)
   const silentDays = Math.floor((now - since) / 86_400_000)
   const to = cooledTemperature(chip.temperature, silentDays)

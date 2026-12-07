@@ -496,6 +496,8 @@ export const SCAN_ALERT_KINDS = [
   "video_complete",
   "tap_option",
   "checkback",
+  // The optional mini form after a check-back chip (2026-12-06): name / phone / note.
+  "checkback_contact",
   "form_submit",
   "optout",
   "tap_call",
@@ -593,6 +595,7 @@ export function scanAlertText(args: {
     video_complete: "▶️ <b>Letter page</b> — watched the whole video",
     tap_option: `👆 <b>Letter page</b> — ${OPTION_WORDS[String(d.option)] ?? `tapped "${escHtml(String(d.option ?? "an answer"))}"`}`,
     checkback: `📅 <b>Letter page</b> — check back in ${CHECKBACK_WORDS[String(d.when)] ?? escHtml(String(d.when ?? "later"))}`,
+    checkback_contact: `📇 <b>Letter page</b> — left their details to hear back in ${CHECKBACK_WORDS[String(d.when)] ?? escHtml(String(d.when ?? "later"))}`,
     form_submit: "📝 <b>Letter page</b> — sent the form",
     optout: "🚫 <b>Letter page</b> — asked to be taken off the list",
     second_device: `📱 <b>Letter page</b> — opened on another device${args.deviceCount ? ` (${args.deviceCount} devices now)` : ""}`,
@@ -611,6 +614,16 @@ export function scanAlertText(args: {
     if (typeof d.email === "string" && d.email.trim()) lines.push(`✉️ ${escHtml(d.email.trim().slice(0, 120))}`)
     const note = typeof d.details === "string" && d.details.trim() ? d.details : d.note
     if (typeof note === "string" && note.trim()) lines.push(`💬 "${escHtml(note.trim().slice(0, 300))}"`)
+  }
+  if (kind === "checkback_contact") {
+    // The cleaned values (lib/scanCard parseCheckbackContact) ride in `extra`
+    // when the contact was valid; the raw detail is shown capped otherwise.
+    const cap = (k: string, n: number) => (typeof d[k] === "string" && (d[k] as string).trim() ? escHtml((d[k] as string).trim().slice(0, n)) : null)
+    const name = cap("name", 80), phone = cap("phone", 40), property = cap("property", 120), note = cap("note", 300)
+    if (name) lines.push(`🙋 ${name}`)
+    if (phone) lines.push(`📞 ${phone}`)
+    if (property) lines.push(`🏠 ${property}`)
+    if (note) lines.push(`💬 "${note}"`)
   }
   if (args.cardName) lines.push(`🗂 Already a card: ${escHtml(args.cardName)}`)
   if (args.heat) lines.push("", `🔥 ${escHtml(args.heat)}`)
@@ -683,6 +696,15 @@ export function describeScanEvent(e: Pick<ScanEventRow, "event" | "path" | "deta
     case "tap_text": return "Tapped Text"
     case "tap_option": return OPTION_WORDS[String(d.option)] ? cap(OPTION_WORDS[String(d.option)]) : `Tapped the answer "${String(d.option ?? "")}"`
     case "checkback": return `Asked to hear back in ${CHECKBACK_WORDS[String(d.when)] ?? String(d.when ?? "a while")}`
+    case "checkback_contact": {
+      const bits = [
+        typeof d.name === "string" && d.name.trim() ? `name ${d.name.trim().slice(0, 80)}` : null,
+        typeof d.phone === "string" && d.phone.trim() ? `number ${d.phone.trim().slice(0, 40)}` : null,
+        typeof d.property === "string" && d.property.trim() ? `property ${d.property.trim().slice(0, 120)}` : null,
+      ].filter(Boolean)
+      const note = typeof d.note === "string" && d.note.trim() ? `: "${d.note.trim().slice(0, 200)}"` : ""
+      return `Left their details to hear back in ${CHECKBACK_WORDS[String(d.when)] ?? String(d.when ?? "a while")}${bits.length ? ` (${bits.join(", ")})` : ""}${note}`
+    }
     case "form_open": return "Opened the form"
     case "form_submit": {
       const who = typeof d.name === "string" && d.name.trim() ? ` as ${d.name.trim().slice(0, 80)}` : ""
@@ -834,6 +856,7 @@ export function summarizeScans(events: readonly ScanEventRow[], opts: { contacte
       case "tap_text": bump("text"); break
       case "tap_option": bump(`option:${String(d.option ?? "other")}`); break
       case "checkback": bump("checkback"); checkback = String(d.when ?? "") || null; break
+      case "checkback_contact": bump("checkback_contact"); checkback = String(d.when ?? "") || checkback; break
       case "form_open": bump("form_open"); break
       case "form_submit": bump("form_submit"); break
       case "optout": bump("optout"); break
@@ -942,13 +965,15 @@ export function heatLine(s: Omit<ScanSummary, "heat">, opts: { contacted?: boole
   else if (s.video.plays > 0) parts.push(`started the video${soundTail}`)
   if (s.taps["option:number"]) parts.push("asked for a number")
   if (s.taps["option:curious"]) parts.push("said just curious")
-  if (s.checkback) parts.push(`wants to hear back in ${CHECKBACK_WORDS[s.checkback] ?? s.checkback}`)
+  if (s.checkback) parts.push(`wants to hear back in ${CHECKBACK_WORDS[s.checkback] ?? s.checkback}${s.taps.checkback_contact ? " (left their details)" : ""}`)
   if (s.form_submitted) parts.push("sent the form")
   else if (s.taps.form_open) parts.push("opened the form but didn't send it")
   const longest = s.sections.find(x => x.id !== "top" && (x.seconds ?? 0) >= 5)
   if (longest) parts.push(`stopped longest on ${longest.label} (${longest.seconds} s)`)
   if (s.pages_after_letter.length) parts.push(`looked at ${plural(s.pages_after_letter.length, "other page")}`)
   const tapped = (s.taps.call ?? 0) + (s.taps.text ?? 0) > 0
+  // contacted = the person reached out (a card that is only the scan card made
+  // from the letter doesn't count — lib/scanCard).
   if (opts.contacted === true) parts.push("is already a card (called, texted or sent the form)")
   else if (s.cold_feet > 0) parts.push(s.taps.text ? "tapped Text, tapped Call, no call came in" : "tapped Call, no call came in")
   else if (tapped) parts.push(s.taps.call && s.taps.text ? "tapped Call and Text" : s.taps.call ? "tapped Call" : "tapped Text")

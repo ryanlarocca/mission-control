@@ -119,7 +119,8 @@ export async function findLeadForContract(sb: SupabaseClient, ev: Pick<ContractE
   }
   const key = streetKey(ev.propertyAddress)
   if (key) {
-    const { data, error } = await sb.from("leads").select(SEED_COLS).ilike("property_address", `${key.number} %${key.street}%`).order("created_at", { ascending: false }).limit(50)
+    // A card made from a scanned letter (lib/scanCard) is never the seller by address alone.
+    const { data, error } = await sb.from("leads").select(SEED_COLS).ilike("property_address", `${key.number} %${key.street}%`).or("lead_type.is.null,lead_type.neq.scan").order("created_at", { ascending: false }).limit(50)
     if (error) throw new Error(`lead lookup (address): ${error.message}`)
     const hit = one(data as Seed[] | null)
     if (hit) return hit

@@ -147,7 +147,9 @@ export function computeCampaignCounts(
   }
 
   for (const prow of Array.from(people.values())) {
-    const credited = prow.filter(r => r.campaign_id).sort((a, b) => a.created_at.localeCompare(b.created_at))
+    // A card made from a scanned letter (lib/scanCard, lead_type 'scan') is
+    // not a response: only the person's own rows earn the campaign a count.
+    const credited = prow.filter(r => r.campaign_id && r.lead_type !== "scan").sort((a, b) => a.created_at.localeCompare(b.created_at))
     if (!credited.length) continue
     const campaignAt = (at: string | null): string => {
       if (!at) return credited[0].campaign_id as string

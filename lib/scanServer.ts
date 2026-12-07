@@ -50,9 +50,19 @@ import {
   type ScanRecord,
   type ScanSummary,
 } from "./scan"
+import {
+  checkbackContactClaimKeys,
+  checkbackWhen,
+  linkedCard,
+  parseCheckbackContact,
+  type CheckbackContact,
+  type CheckbackWhen,
+  type EnsureCardResult,
+} from "./scanCard"
 
 export interface ScanCampaign { id: string; parent_campaign_id: string | null; first_drop_date: string | null; name?: string | null }
-export interface LinkedLead { id: string; caller_phone: string | null; name: string | null }
+/** `scan_only`: the card is only the one made from the letter (lib/scanCard) — the person never reached out. */
+export interface LinkedLead { id: string; caller_phone: string | null; name: string | null; scan_only?: boolean }
 export type PhotoStatus = "ok" | "none"
 
 export interface ScanEventInsert {
@@ -107,6 +117,16 @@ export interface ScanEffects {
   createLead(record: ScanRecord, form: LetterForm, settings: ScanPageSettings): Promise<{ ok: boolean; line: string; alerted: boolean }>
   /** Page settings per parent campaign; defaults to config/scan-page.json (tests pass their own). */
   settings?: (parentCampaignId: string) => ScanPageSettings
+  // "A scan makes a card" (2026-12-06, lib/scanCard). Real letters only; the
+  // handlers never call these for a test scan.
+  /** The card for a real scan: made from the letter unless one exists (linked, or a past lead for the same owner + building) or they opted out. */
+  scanCard?(record: ScanRecord, opts: { optedOut: boolean }): Promise<EnsureCardResult>
+  /** A check-back chip: the card's follow-up date = today + 3 / 6 / 12 months. */
+  checkback?(record: ScanRecord, when: CheckbackWhen, now: Date, opts: { optedOut: boolean }): Promise<{ ok: boolean; lead: LinkedLead | null; line: string }>
+  /** The mini form after a chip: date as above, plus name / phone / note on the card. */
+  checkbackContact?(record: ScanRecord, contact: CheckbackContact, now: Date, opts: { optedOut: boolean }): Promise<{ ok: boolean; lead: LinkedLead | null; lines: string[] }>
+  /** "Take me off": mark the letter's scan-only card do-not-contact (never warm mail). Returns rows marked. */
+  markScanCardsDnc?(record: ScanRecord): Promise<number>
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
@@ -162,7 +182,17 @@ export interface ScanEventResult {
   effects: Promise<ScanEffectOutcome[]>
 }
 
-export interface ScanEffectOutcome { kind: ScanAlertKind; claimed: boolean; alerted: boolean; dnc?: boolean; lead?: boolean }
+export interface ScanEffectOutcome { kind: ScanAlertKind; claimed: boolean; alerted: boolean; dnc?: boolean; lead?: boolean; card?: "created" | "past_lead" | "checkback"; cardDnc?: boolean }
+
+/** The one-time claim that makes the letter's card (lib/scanCard) — never per day. */
+export const SCAN_CARD_CLAIM = "scan_card"
+
+/** Did the person reach out? A scan-only card doesn't count; no card → unknown. */
+function reachedOut(lead: LinkedLead | null): true | undefined {
+  return lead && !lead.scan_only ? true : undefined
+}
+
+const escHtmlLite = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
 /**
  * POST /api/scan/event. Stores the batch (nothing for an unknown code, a bad
@@ -266,8 +296,23 @@ async function applyEffects(
       }
       form = check.form
     }
+    // The check-back mini form: cleaned and checked before anything is claimed, like the letter form.
+    let contact: CheckbackContact | null = null
+    if (p.kind === "checkback_contact") {
+      const check = parseCheckbackContact(p.event?.detail)
+      if (!check.ok) {
+        console.warn(`[scan] check-back details dropped (${check.reason}) for record ${record.id}`)
+        out.push({ kind: p.kind, claimed: false, alerted: false })
+        continue
+      }
+      contact = check.contact
+    }
     // A form may make up to LETTER_FORM_DAILY_CAP leads per letter per day; every other kind once.
-    const keys = p.kind === "form_submit" ? letterFormClaimKeys(test, p.event?.at ?? now) : [scanClaimKey(p.kind, test, p.event?.at ?? now)]
+    const keys = p.kind === "form_submit"
+      ? letterFormClaimKeys(test, p.event?.at ?? now)
+      : p.kind === "checkback_contact"
+        ? checkbackContactClaimKeys(test, pacificDay(p.event?.at ?? now))
+        : [scanClaimKey(p.kind, test, p.event?.at ?? now)]
     let key = keys[0]
     let claimed = false
     for (const k of keys) {
@@ -284,17 +329,69 @@ async function applyEffects(
       if (!context) {
         const [events, lead] = await Promise.all([store.events(record.id), store.linkedLead(record.id)])
         const mine = events.filter(e => e.is_test === test)
-        context = { events: mine, heat: summarizeScans(mine, { contacted: lead ? true : undefined }).heat, lead }
+        context = { events: mine, heat: summarizeScans(mine, { contacted: reachedOut(lead) }).heat, lead }
       }
       const result: ScanEffectOutcome = { kind: p.kind, claimed: true, alerted: false }
       const extra: string[] = []
+      let madeCard = false
+      // A real scan / check-back makes the letter's card once (claim
+      // "scan_card", never per day): from the list, no phone (lib/scanCard).
+      if (!test && (p.kind === "scan" || p.kind === "checkback" || p.kind === "checkback_contact") && fx.scanCard && !context.lead) {
+        if (await store.claim(record.id, SCAN_CARD_CLAIM)) {
+          const card = await fx.scanCard(record, { optedOut: await store.optedOut(record, false) })
+          if (card.kind === "failed") {
+            await store.release(record.id, SCAN_CARD_CLAIM)
+            extra.push(`⚠️ Couldn't make their card from the letter (${escHtmlLite(card.error)}).`)
+          } else if (card.kind === "created") {
+            context.lead = card.lead
+            madeCard = true
+            result.card = "created"
+            extra.push("🗂 Card made from the letter (scan only: not on Follow Ups, no texts, no drip).")
+          } else if (card.kind === "past_lead") {
+            context.lead = card.lead
+            result.card = "past_lead"
+            extra.push(card.linked ? "🗂 Past lead — their card is linked to this letter now (no new card)." : "🗂 Past lead with a hand-set letter link — no new card; the scan block isn't on their card.")
+          } else if (card.kind === "linked") {
+            context.lead = card.lead
+          } else if (card.kind === "opted_out") {
+            extra.push("🚫 Off the list — no card made.")
+          }
+        }
+      }
+      if (p.kind === "checkback") {
+        const when = checkbackWhen(p.event?.detail?.when)
+        if (test) extra.push("🧪 Test letter — no card, no follow-up date.")
+        else if (when && fx.checkback) {
+          const cb = await fx.checkback(record, when, p.event?.at ?? now, { optedOut: await store.optedOut(record, false) })
+          if (cb.lead) context.lead = cb.lead
+          result.card = result.card ?? (cb.ok ? "checkback" : undefined)
+          extra.push(cb.line)
+        }
+      }
+      if (p.kind === "checkback_contact" && contact) {
+        if (test) extra.push("🧪 Test letter — nothing saved on a card.")
+        else if (fx.checkbackContact) {
+          const cc = await fx.checkbackContact(record, contact, p.event?.at ?? now, { optedOut: await store.optedOut(record, false) })
+          if (cc.lead) context.lead = cc.lead
+          result.card = result.card ?? (cc.ok ? "checkback" : undefined)
+          extra.push(...cc.lines)
+        }
+      }
       if (p.kind === "optout") {
         if (test) extra.push("🧪 Test letter — nothing added to the do-not-contact list.")
         else {
           const dnc = await fx.addDoNotContact(record)
           result.dnc = dnc.ok
           extra.push(dnc.line)
-          if (context.lead) extra.push("⚠️ Their card isn't marked do-not-contact — check it.")
+          if (context.lead?.scan_only && fx.markScanCardsDnc) {
+            try {
+              const n = await fx.markScanCardsDnc(record)
+              result.cardDnc = n > 0
+              extra.push(n ? "🗂 Their letter card is marked do-not-contact (no warm mail)." : "⚠️ Their letter card wasn't found to mark do-not-contact — check it.")
+            } catch (e) {
+              extra.push(`⚠️ Couldn't mark their letter card do-not-contact (${escHtmlLite(e instanceof Error ? e.message : String(e))}) — check it.`)
+            }
+          } else if (context.lead) extra.push("⚠️ Their card isn't marked do-not-contact — check it.")
         }
       }
       if (p.kind === "form_submit" && form) {
@@ -314,11 +411,11 @@ async function applyEffects(
       const text = scanAlertText({
         kind: p.kind, test, record, event: p.event, device: source.device, place,
         deviceCount: p.kind === "second_device" ? deviceCount : undefined, visit,
-        heat: context.heat, extra, cardName: context.lead?.name ?? null,
+        heat: context.heat, extra, cardName: context.lead && !context.lead.scan_only && !madeCard ? context.lead.name ?? null : null,
       })
       result.alerted = await fx.alert(text, context.lead)
       // Telegram down: give the next event a chance to say it.
-      if (!result.alerted && p.kind !== "optout" && p.kind !== "form_submit" && p.kind !== "cold_feet") await store.release(record.id, key)
+      if (!result.alerted && p.kind !== "optout" && p.kind !== "form_submit" && p.kind !== "cold_feet" && p.kind !== "checkback_contact") await store.release(record.id, key)
       out.push(result)
     } catch (e) {
       console.error(`[scan] ${p.kind} side effect failed:`, e instanceof Error ? e.message : String(e))
@@ -471,13 +568,9 @@ export function supabaseScanStore(sb: SupabaseClient): ColdFeetStore {
       return scanEventsFor(sb, { recordIds: [recordId] })
     },
     async linkedLead(recordId) {
-      const { data } = await sb
-        .from("leads")
-        .select("id, caller_phone, name")
-        .eq("mail_record_id", recordId)
-        .order("created_at", { ascending: false })
-        .limit(1)
-      return ((data ?? [])[0] as LinkedLead | undefined) ?? null
+      // The person's own row first; the scan-only card when that's all there is.
+      const card = await linkedCard(sb, recordId).catch(() => null)
+      return card ? { id: card.id, caller_phone: card.caller_phone, name: card.name, scan_only: card.scan_only } : null
     },
     async optedOut(record, isTest) {
       const { data: ev } = await sb.from("scan_events").select("id").eq("mail_record_id", record.id).eq("event", "optout").eq("is_test", isTest).limit(1)
@@ -592,6 +685,7 @@ export interface ScanRecordView {
   has_test: boolean
 }
 
+/** hasCard = the person reached out (a scan-only card made from the letter doesn't count). */
 function viewFor(record: ScanRecord, events: ScanEventRow[], hasCard: boolean): ScanRecordView {
   const real = events.filter(e => !e.is_test)
   const contacted = hasCard ? true : undefined
@@ -617,7 +711,7 @@ export async function scanSummaryFor(sb: SupabaseClient, recordId: string, now: 
   return {
     ok: true as const,
     started: scanStarted(campaign, now),
-    ...viewFor(record, events, !!lead),
+    ...viewFor(record, events, !!lead && !lead.scan_only),
     timeline: scanTimeline(events),
   }
 }
@@ -645,11 +739,11 @@ export async function campaignScanList(sb: SupabaseClient, campaignId: string, n
     const chunk = ids.slice(i, i + 200)
     const [{ data: recs, error }, { data: leads }] = await Promise.all([
       sb.from("mail_records").select(SCAN_RECORD_COLUMNS).in("id", chunk),
-      sb.from("leads").select("mail_record_id").in("mail_record_id", chunk),
+      sb.from("leads").select("mail_record_id, lead_type").in("mail_record_id", chunk),
     ])
     if (error) throw new Error(`mail_records read failed: ${error.message}`)
     for (const r of (recs ?? []) as unknown as ScanRecord[]) records.set(r.id, r)
-    for (const l of leads ?? []) if (l.mail_record_id) carded.add(l.mail_record_id as string)
+    for (const l of leads ?? []) if (l.mail_record_id && l.lead_type !== "scan") carded.add(l.mail_record_id as string)
   }
   const rows = ids
     .filter(id => records.has(id))

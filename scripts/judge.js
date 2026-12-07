@@ -679,6 +679,7 @@ async function dueNow(sb) {
   for (const r of recent || []) {
     if (!r.caller_phone || /anonymous/i.test(r.caller_phone) || !/^\+\d{8,}$/.test(r.caller_phone)) continue
     if (String(r.lead_type || "").startsWith("drip_")) continue // an auto-text going out is not news about the person
+    if (r.lead_type === "scan") continue // the card made from a scanned letter (lib/scanCard): they haven't said anything
     if (!latest.has(r.caller_phone)) latest.set(r.caller_phone, r.created_at)
   }
   const phones = [...latest.keys()]

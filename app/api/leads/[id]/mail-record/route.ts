@@ -65,6 +65,11 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     }
     const updated = await linkMailRecordToCluster(sb, lead, recordId, recordId ? "manual" : "rejected", null, record?.prior_pieces ?? null)
     if (recordId) await creditMailPerson(sb, lead.id)
+    // The letter's scan-only card joins this person's card (lib/scanCard).
+    if (recordId) {
+      const { adoptScanCards } = await import("@/lib/scanCard")
+      await adoptScanCards(sb, lead.id).catch(e => console.warn("[mail-record] scan card adopt failed:", e instanceof Error ? e.message : String(e)))
+    }
     return NextResponse.json({ ok: true, updated, record })
   } catch (e) {
     return NextResponse.json({ error: e instanceof Error ? e.message : String(e) }, { status: 500 })

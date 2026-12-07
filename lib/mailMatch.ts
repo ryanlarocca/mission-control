@@ -795,6 +795,14 @@ export async function autoLinkMailRecord(
   } catch (e) {
     console.warn("[mail-credit] credit failed:", e instanceof Error ? e.message : String(e))
   }
+  // The letter's scan-only card (lib/scanCard, 2026-12-06) takes this
+  // person's phone / email, so it and this row are one card from now on.
+  try {
+    const { adoptScanCards } = await import("./scanCard")
+    await adoptScanCards(sb, leadId)
+  } catch (e) {
+    console.warn("[scan-card] adopt failed:", e instanceof Error ? e.message : String(e))
+  }
   return result
 }
 
