@@ -36,7 +36,7 @@ interface Row {
 }
 
 // Tags that mean "look at this one before the rebuild" (night audit 12-7 + his 12-6 calls).
-const CHECK_TAGS = new Set(["Not on title?", "Also in the big list", "Open question", "Taken off warm 12-6", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
+const CHECK_TAGS = new Set(["Pick the address", "Not on title?", "Also in the big list", "Open question", "Taken off warm 12-6", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
 type View = "check" | Section | "all"
 const VIEWS: { key: View; label: string; blurb: string }[] = [
   { key: "check", label: "Check these", blurb: "Owners you took off (or kept) on 12-6 because the title showed another name, and from last night's audit: warm people who also have a big-list letter, owners taken off warm on 12-6 who got no letter at all, groups that look wrong, Ron, and the two suite-mates of #93." },

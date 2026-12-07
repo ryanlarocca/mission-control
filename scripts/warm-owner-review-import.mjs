@@ -29,6 +29,17 @@ const APPLY = args.includes("--apply")
 const outArg = args.indexOf("--out")
 const OUT = outArg >= 0 ? args[outArg + 1] : null
 
+for (const line of fs.readFileSync(path.join(REPO_ROOT, ".env.local"), "utf-8").split(/\r?\n/)) {
+  const eq = line.indexOf("=")
+  if (eq < 0 || line.trim().startsWith("#")) continue
+  const key = line.slice(0, eq).trim()
+  let val = line.slice(eq + 1).trim()
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1)
+  if (process.env[key] === undefined) process.env[key] = val
+}
+const { createClient } = await import("@supabase/supabase-js")
+const sb = createClient(process.env.LRG_SUPABASE_URL, process.env.LRG_SUPABASE_SERVICE_KEY, { auth: { persistSession: false } })
+
 const read = p => fs.readFileSync(path.join(CAMPAIGN, p), "utf-8")
 const lines = JSON.parse(read("data/warm-2026-12-06/warm-lines.json"))
 const facts = JSON.parse(read("data/warm-2026-12-06/facts.json"))
@@ -100,6 +111,50 @@ const factsByRef = new Map(facts.filter(f => f.ref).map(f => [f.ref, f]))
 // numbers them M1, M2… in the same order.
 facts.filter(f => f.missing_from_sheet).forEach((f, i) => factsByRef.set(`M${i + 1}`, f))
 
+// ── Mailing address, best source first (rule for the rebuild, Ryan 12-7):
+//   1. the address the letter that reached them was mailed to (lead → mail record)
+//   2. the 12-2 scrub's match to the January list (warm_matches → building's Full Mail Address)
+//   3. the 12-6 address finds (ADDRESS_FINDS tables, then found59)
+//   4. the property
+const fmtRec = r => `${r.mail_address}, ${r.mail_city}${r.mail_state && r.mail_state !== "CA" ? ` ${r.mail_state}` : ""} ${r.mail_zip || ""}`.trim()
+const letterByPhone = new Map(), candByPhone = new Map()
+{
+  const phones = [...new Set(facts.flatMap(f => f.phones || []))]
+  const leads = []
+  for (let i = 0; i < phones.length; i += 100) {
+    const { data, error } = await sb.from("leads").select("caller_phone, mail_record_id, credit_record_id, mail_match_candidates").in("caller_phone", phones.slice(i, i + 100))
+    if (error) throw new Error(`leads: ${error.message}`)
+    leads.push(...data)
+  }
+  const ids = [...new Set(leads.flatMap(l => [l.mail_record_id, l.credit_record_id, ...(Array.isArray(l.mail_match_candidates) ? l.mail_match_candidates : [])]).filter(x => typeof x === "string"))]
+  const recs = new Map()
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await sb.from("mail_records").select("id, owner_name, site_address, site_city, mail_address, mail_city, mail_state, mail_zip").in("id", ids.slice(i, i + 100))
+    if (error) throw new Error(`mail_records: ${error.message}`)
+    for (const r of data) recs.set(r.id, r)
+  }
+  for (const l of leads) {
+    const rec = recs.get(l.mail_record_id) || recs.get(l.credit_record_id)
+    if (rec && rec.mail_address) letterByPhone.set(l.caller_phone, rec)
+    else if (Array.isArray(l.mail_match_candidates) && l.mail_match_candidates.length)
+      candByPhone.set(l.caller_phone, l.mail_match_candidates.map(id => recs.get(id)).filter(r => r && r.mail_address))
+  }
+}
+const scrubMatch = new Map()
+{
+  const B = new Map(); const bc = parseCsv(read("data/scrub-2026-12-02/scrubbed_buildings.csv")); const bh = bc[0]
+  const bi = n => bh.indexOf(n)
+  for (const r of bc.slice(1)) B.set(r[0], r)
+  const wm = parseCsv(read("data/scrub-2026-12-02/warm_matches.csv")); const wh = wm[0]
+  for (const r of wm.slice(1)) {
+    const ref = r[wh.indexOf("ref")]; const ids = String(r[wh.indexOf("rec_ids")] || "").split(/[ ;|]+/).filter(Boolean)
+    const b = ids.map(id => B.get(id)).find(Boolean)
+    if (!ref || !b || r[wh.indexOf("confidence")] !== "high") continue
+    const st = b[bi("Mail Address State")]
+    scrubMatch.set(ref, { mail: `${b[bi("Full Mail Address")]}, ${b[bi("Mail Address City")]}${st && st !== "CA" ? ` ${st}` : ""} ${b[bi("Mail Address Zip")]}`, title: b[bi("Owner Name")].trim() })
+  }
+}
+
 const rows = []
 const people = [...lines.people.map(p => ({ ...p, off: false })), ...lines.off_the_letter.map(p => ({ ...p, off: true }))]
 for (const p of people) {
@@ -123,6 +178,20 @@ for (const p of people) {
   const fd = found.get(num)
   if (fd) { mails = `${fd.mail} (found 12-6)`; onTitle = fd.title || onTitle }
   if (MAIL_TO_PROPERTY.has(num)) { mails = `the property (your call 12-6: it's their own home)`; }
+  const sm = scrubMatch.get(p.ref)
+  if (sm) { mails = `${sm.mail} (January list match)`; onTitle = sm.title || onTitle }
+  const letter = phone ? letterByPhone.get(phone) : null
+  let reachedByLetter = false
+  if (letter) {
+    mails = `${fmtRec(letter)} (the letter that got their call went here)`
+    onTitle = letter.owner_name || onTitle; reachedByLetter = true
+  }
+  const noOwnAddress = !mails || /property address only|^no |no address|no usable|address unsure|no confirmed address/i.test(mails)
+  const cands = !letter && noOwnAddress && phone ? candByPhone.get(phone) : null
+  if (cands?.length) {
+    notes.push(`Possible letters (never confirmed which one they got): ${cands.map(c => `${fmtRec(c)} → ${c.owner_name} about ${c.site_address}, ${c.site_city}`).join(" · ")}.`)
+    tags.add("Pick the address")
+  }
 
   // Suggestion = what the 12-6 plan does today, with his own calls on top.
   // `why` says which rule set it, in plain words (the yellow line is the
@@ -136,7 +205,11 @@ for (const p of people) {
       : /do-not-contact/i.test(p.send || "") ? "Marked do-not-contact." : `Off the warm letter on your sheet ("${p.group}").`
   } else if (p.status === "RED") { suggestion = "cut"; why = "The 12-6 letter check said don't mail it as is (reason in yellow)." }
   else { suggestion = "warm"; why = section === "missing" ? "Answered a mailer but wasn't on your sheet; a warm letter is drafted." : "On your sheet for a warm letter." }
-  if (DROPPED_12_6.has(num)) { suggestion = "cut"; why = "You dropped this one on 12-6."; tags.add("Dropped 12-6") }
+  if (DROPPED_12_6.has(num)) {
+    tags.add("Dropped 12-6")
+    if (num === 6 && reachedByLetter) { suggestion = "warm"; why = "You dropped him on 12-6 for no address. The letter that got his call went to this address, and he's on title (you checked), so it reaches him." }
+    else { suggestion = "cut"; why = "You dropped this one on 12-6." }
+  }
   if (REMOVED_12_6.has(num)) {
     suggestion = a?.tags.has("Taken off warm 12-6") ? "cold" : "cut"
     why = `You took this one off warm on 12-6: the owner on title is someone else${onTitle ? ` (${onTitle})` : ""}.` +
@@ -223,21 +296,12 @@ console.log("suggestion:", count("suggestion"))
 const tagCount = {}
 for (const r of rows) for (const t of r.tags) tagCount[t] = (tagCount[t] || 0) + 1
 console.log("tags:", tagCount)
+console.log("address source:", rows.reduce((m, r) => { const k = /letter that got/.test(r.mails_to || "") ? "letter" : /January list/.test(r.mails_to || "") ? "january" : /found 12-6/.test(r.mails_to || "") ? "12-6" : "other"; m[k] = (m[k] || 0) + 1; return m }, {}), "· pick the address:", rows.filter(r => r.tags.includes("Pick the address")).length)
 console.log("with phone:", rows.filter(r => r.phone).length, "· email only:", rows.filter(r => !r.phone && r.email).length, "· no mailing address:", rows.filter(r => !r.mails_to || /^no (usable )?address/i.test(r.mails_to)).length)
 if (!APPLY && !OUT) for (const r of rows.slice(0, 3)) console.log(JSON.stringify({ ...r, name: "…" }))
 if (OUT) { fs.writeFileSync(OUT, JSON.stringify({ rows }, null, 1)); console.log(`wrote ${OUT}`) }
 
 if (APPLY) {
-  const { createClient } = await import("@supabase/supabase-js")
-  for (const line of fs.readFileSync(path.join(REPO_ROOT, ".env.local"), "utf-8").split(/\r?\n/)) {
-    const eq = line.indexOf("=")
-    if (eq < 0 || line.trim().startsWith("#")) continue
-    const key = line.slice(0, eq).trim()
-    let val = line.slice(eq + 1).trim()
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1)
-    if (process.env[key] === undefined) process.env[key] = val
-  }
-  const sb = createClient(process.env.LRG_SUPABASE_URL, process.env.LRG_SUPABASE_SERVICE_KEY, { auth: { persistSession: false } })
   const now = new Date().toISOString()
   const { error } = await sb.from("warm_owner_review").upsert(rows.map(r => ({ ...r, updated_at: now })), { onConflict: "ref" })
   if (error) throw new Error(`upsert: ${error.message}`)
