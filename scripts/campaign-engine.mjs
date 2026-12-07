@@ -75,6 +75,7 @@ import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, descr
 import { fetchLaneIndex, laneOf } from "./campaign-lanes.mjs"
 import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
+import { runWarmEmailSend } from "./warm-email.mjs"
 import { verifyMany, verifyAction, isDraftEligible, unknownTwice, selectVerifyCandidates, summarizeVerification, summaryLine, isSandboxKey, VerifierAuthError, VERIFIER_ENV, VERIFY_DAILY_MAX_DEFAULT } from "./campaign-verify.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -797,6 +798,17 @@ async function roundPass() {
 // what it would send; nothing is written or sent.
 const WARM_TEXT_STATE = path.join(__dirname, ".campaign-warm-text-state.json")
 const MC_BASE_URL = (process.env.MC_BASE_URL || "https://mission-control-three-chi.vercel.app").trim().replace(/\/$/, "")
+// Warm email (2026-12-07): the monthly email to warm agents (card ladder C)
+// from ryan@lrghomesoffers.com. Ryan approves each round
+// (scripts/warm-email.mjs approve); this pass sends the approved rows due
+// today, spread over 9 AM–5 PM Pacific. Table warm_emails.
+async function warmEmailPass() {
+  const out = await runWarmEmailSend({ dryRun, log })
+  if (out.note) log(`warm email pass: ${out.note}`)
+  const failed = (out.skipped ?? []).filter((s) => /^send failed/.test(s.why))
+  if (failed.length && !dryRun) await telegram(`⚠️ Warm email: ${failed.length} send(s) failed — ${failed.map((f) => `${f.email}: ${f.why}`).join(" · ").slice(0, 600)}`)
+}
+
 async function warmTextPass() {
   const secret = (process.env.REPLY_INTERNAL_SECRET || process.env.MC_PASSWORD || "").trim()
   if (!secret) throw new Error("no shared secret in env (REPLY_INTERNAL_SECRET / MC_PASSWORD)")
@@ -2080,6 +2092,7 @@ if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("send", sendPa
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("round", roundPass)
 // Warm texts don't use the email senders, so they don't wait on the ramp state.
 if (!digestOnly && !manualOnly && doSend) await runPass("warm-text", warmTextPass)
+if (!digestOnly && !manualOnly && doSend) await runPass("warm-email", warmEmailPass)
 if (!manualOnly) await runPass("digest", digestPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("canary", canaryPass)
 if (rampOk && !digestOnly && !verifyOnly) await runPass("judge", judgePass)
