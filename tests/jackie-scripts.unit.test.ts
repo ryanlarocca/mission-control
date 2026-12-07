@@ -92,11 +92,15 @@ describe("test-line scripts", () => {
     expect(callbackTimingNoteV2(new Date("2026-11-29T03:00:00Z"))).toContain("he'll call them Monday")
     expect(callbackTimingNoteV2(new Date("2026-11-26T03:30:00Z"))).toContain("Ryan will call them tomorrow")
   })
-  it("no test-line menu while nothing is being compared", () => {
-    expect(VOICE_BAKEOFF).toEqual([])
-    expect(bakeoffOption("1")).toBeNull()
+  it("test-line menu: apartment version vs the regular one (Ryan's ear test, 2026-12-06); live script unchanged", () => {
+    expect(VOICE_BAKEOFF.map((o) => o.script)).toEqual(["v5apt", "v5"])
+    expect(bakeoffOption("1")?.script).toBe("v5apt")
     expect(bakeoffOption("9")).toBeNull()
     expect(bakeoffOption(null)).toBeNull()
+    expect(JACKIE_LIVE_SCRIPT).toBe("v5")
+    const apt = jackieScriptSetup("v5apt", "+14085550100").instructions
+    expect(apt).toContain("APARTMENT OWNERS")
+    expect(jackieScriptSetup("v5", "+14085550100").instructions).not.toContain("APARTMENT OWNERS")
   })
 })
 

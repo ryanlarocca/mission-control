@@ -27,7 +27,7 @@ export const VOICE_TEST_VOICE = "marin"
 // How v4 was picked, all on 11-25: a model bake-off (gpt-live-1.1), a
 // four-script round by ear, two blind rounds, then scripts/jackie-scorecard.ts
 // (v1 vs v4, 30 rehearsal calls each) and Ryan's own calls.
-export type JackieScript = "v1" | "v2" | "v3" | "v4" | "v5"
+export type JackieScript = "v1" | "v2" | "v3" | "v4" | "v5" | "v5apt"
 export const JACKIE_LIVE_SCRIPT: JackieScript = "v5"
 
 // Test-line keypad menu for comparing scripts or models by ear: list options
@@ -35,7 +35,12 @@ export const JACKIE_LIVE_SCRIPT: JackieScript = "v5"
 // test line goes straight to the live script. A menu-digit call is never in
 // coach mode. Test line only: other lines ignore the pick.
 export type BakeoffOption = { digit: string; script: JackieScript; spoken: string }
-export const VOICE_BAKEOFF: BakeoffOption[] = []
+// 2026-12-06: Ryan's ear test of the apartment-owner version (v5apt = live v5
+// + lib/jackieScriptApartments.ts). Test line only; empty this list after.
+export const VOICE_BAKEOFF: BakeoffOption[] = [
+  { digit: "1", script: "v5apt", spoken: "the apartment version" },
+  { digit: "2", script: "v5", spoken: "the regular version" },
+]
 export function bakeoffOption(digit: string | null | undefined): BakeoffOption | null {
   return VOICE_BAKEOFF.find((o) => o.digit === digit) ?? null
 }

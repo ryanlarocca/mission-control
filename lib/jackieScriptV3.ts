@@ -40,6 +40,7 @@
 // how it works (Ryan calls, asks about the house, goes from there).
 
 import { JACKIE_BACKEND_INSTRUCTIONS, JACKIE_V2_INSTRUCTIONS, REASON_NOTE_V2, callbackTimingNoteV2, callerIdNoteV2 } from "@/lib/jackieScriptV2"
+import { JACKIE_APARTMENT_ADDON } from "@/lib/jackieScriptApartments"
 import { VOICE_TEST_INSTRUCTIONS, callbackTimingNote, callerIdNote, type JackieScript } from "@/lib/voiceTest"
 
 export const JACKIE_V3_INSTRUCTIONS = `You are Jackie. You pick up Ryan's phone when he can't. Ryan is a local real estate investor based in San Jose who buys houses directly from their owners, for cash. His company is LRG Homes. He mails letters to people who've owned their home a long time, and the person calling this number is almost always holding one of those letters.
@@ -257,7 +258,7 @@ export function jackieScriptSetup(script: JackieScript, caller: string, now: Dat
   if (script === "v1") {
     return { instructions: VOICE_TEST_INSTRUCTIONS + callerIdNote(caller) + callbackTimingNote(now), newStyle: false, reasonNote: null, backendInstructions: null }
   }
-  const base = script === "v2" ? JACKIE_V2_INSTRUCTIONS : script === "v3" ? JACKIE_V3_INSTRUCTIONS : script === "v4" ? JACKIE_V4_INSTRUCTIONS : JACKIE_V5_INSTRUCTIONS
+  const base = script === "v2" ? JACKIE_V2_INSTRUCTIONS : script === "v3" ? JACKIE_V3_INSTRUCTIONS : script === "v4" ? JACKIE_V4_INSTRUCTIONS : script === "v5apt" ? JACKIE_V5_INSTRUCTIONS + JACKIE_APARTMENT_ADDON : JACKIE_V5_INSTRUCTIONS
   return {
     instructions: base + callerIdNoteV2(caller) + callbackTimingNoteV2(now),
     newStyle: true,
