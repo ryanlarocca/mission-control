@@ -198,7 +198,7 @@ export function WarmListSort({ onToast }: { onToast: (msg: string) => void }) {
               className="flex items-center gap-1.5 text-xs font-medium text-zinc-100 bg-zinc-700 hover:bg-zinc-600 border border-zinc-500 px-3 py-1.5 rounded disabled:opacity-50"
             >
               {accepting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
-              OK the other {unsortedHere} as {PICK_LABEL[group as Pick]}
+              OK {unsortedHere === counts[group].all ? "all" : "the other"} {unsortedHere} as {PICK_LABEL[group as Pick]}
             </button>
           )}
         </div>
