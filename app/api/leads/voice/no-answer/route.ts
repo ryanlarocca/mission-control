@@ -11,6 +11,7 @@ import {
 import { isAnonymousCaller } from "@/lib/anonymous"
 import { personPhoneFor } from "@/lib/leadPhones"
 import { PROD_BASE } from "@/lib/relationship-calls"
+import { warmKnownCallerToJackie } from "@/lib/warmLine"
 import {
   NO_HISTORY,
   anonymousJackieCallsToday,
@@ -127,7 +128,7 @@ export async function POST(request: Request) {
           anonymous || forced || answered ? Promise.resolve(0) : jackieCallsTodayFrom(sb, callerPhone),
         ])
         history = hist
-        decision = decideArm({ answered, anonymous, anonymousJackieToday: anonToday, jackieToday: numberToday, forced, history })
+        decision = decideArm({ answered, anonymous, anonymousJackieToday: anonToday, jackieToday: numberToday, forced, history, knownCallerToJackie: warmKnownCallerToJackie(twilioNumber) })
       }
     } catch (e) {
       console.error("[no-answer] Jackie routing failed; voicemail as usual:", e)

@@ -3,5 +3,7 @@
   "number": "+14084930632",
   "label": "WARM-JAN-2027",
   "campaign_name": "Warm January 2027",
-  "active": false
+  "active": false,
+  "known_caller": "mailer_rule",
+  "_known_caller": "Who answers a caller we already know when Ryan doesn't pick up: \"mailer_rule\" (default, as on every mailer line) = Ryan's voicemail; \"jackie\" = Jackie answers, with their name and building from the card. Relationships contacts and people off the list go to voicemail either way."
 }

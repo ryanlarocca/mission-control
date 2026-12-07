@@ -16,7 +16,12 @@
 //                person lands on their EXISTING card: cards group by phone.
 //   Jackie       JACKIE_LINES — the same rules as every mailer line
 //                (lib/jackie decideArm: a known caller still goes to Ryan's
-//                voicemail, a first-time number gets Jackie)
+//                voicemail, a first-time number gets Jackie). `known_caller`
+//                picks what a KNOWN caller gets when Ryan doesn't pick up:
+//                "mailer_rule" (default) = Ryan's voicemail, as on every
+//                mailer line; "jackie" = Jackie answers, with their name and
+//                building from the card. Relationships contacts and people
+//                off the list still go to voicemail either way.
 //   not office   removed from OFFICE_NUMBERS — no Relationships detour, a
 //                text/call is a lead row like on MFM-A / MFM-B
 //
@@ -24,11 +29,15 @@
 
 import warmLineConfig from "@/config/warm-line.json"
 
+export type WarmKnownCaller = "mailer_rule" | "jackie"
+
 export interface WarmLineConfig {
   number: string
   label: string
   campaign_name: string
   active: boolean
+  /** A known caller Ryan doesn't answer: Ryan's voicemail ("mailer_rule", default) or Jackie. */
+  known_caller?: WarmKnownCaller
 }
 
 export const WARM_LINE: WarmLineConfig = {
@@ -36,6 +45,17 @@ export const WARM_LINE: WarmLineConfig = {
   label: String((warmLineConfig as Partial<WarmLineConfig>).label ?? ""),
   campaign_name: String((warmLineConfig as Partial<WarmLineConfig>).campaign_name ?? ""),
   active: (warmLineConfig as Partial<WarmLineConfig>).active === true,
+  known_caller: (warmLineConfig as Partial<WarmLineConfig>).known_caller === "jackie" ? "jackie" : "mailer_rule",
+}
+
+/**
+ * Does a KNOWN caller on this line go to Jackie instead of Ryan's voicemail?
+ * Only on the warm line, only while it is active, only with known_caller
+ * "jackie". Anything else (other lines, a typo in the config) → false: the
+ * mailer-line rule.
+ */
+export function warmKnownCallerToJackie(line: string, cfg: WarmLineConfig = WARM_LINE): boolean {
+  return cfg.active && cfg.known_caller === "jackie" && /^\+1\d{10}$/.test(cfg.number) && line === cfg.number
 }
 
 export interface LineSets {
