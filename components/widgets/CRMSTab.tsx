@@ -18,6 +18,7 @@ import { CardLineButton } from "./RelationshipCardLine"
 import { PinButton } from "./RelationshipPin"
 import { CleanupMode } from "./CleanupMode"
 import { WarmTextRound } from "./WarmTextRound"
+import { WarmListSort } from "./WarmListSort"
 import { DealTracker } from "./DealTracker"
 import { ReplyPlanner } from "./ReplyPlanner"
 import { requestDraft, requestCoach, type Plan, type CoachTurn } from "@/lib/reply-client"
@@ -358,7 +359,10 @@ function CRMSTabInner() {
   const [textRoundOpen, setTextRoundOpen] = useState(false)
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("textround") === "1") setTextRoundOpen(true)
+    if (new URLSearchParams(window.location.search).get("warmlist") === "1") setWarmListOpen(true)
   }, [])
+  // Warm list sort (2026-12-07): mailbox-found agents → Warm / Cold / Cut. Link: ?warmlist=1
+  const [warmListOpen, setWarmListOpen] = useState(false)
   const [mobileView, setMobileView]   = useState<"list" | "compose">("list")
   const [sendError, setSendError]     = useState<string | null>(null)
   const [sendToast, setSendToast]     = useState<string | null>(null)
@@ -1402,6 +1406,28 @@ function CRMSTabInner() {
     )
   }
 
+  // ── Warm list sort takes over the whole tab the same way.
+  if (warmListOpen) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <p className="text-sm font-semibold text-zinc-100">Warm list</p>
+            <p className="text-xs text-zinc-500">Agents from your inbox. Warm = the monthly warm email, Cold = stays on the cold email, Cut = nothing.</p>
+          </div>
+          <button
+            onClick={() => setWarmListOpen(false)}
+            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300 bg-zinc-800 border border-zinc-700 hover:border-zinc-500 px-3 py-1.5 rounded transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+            Exit
+          </button>
+        </div>
+        <WarmListSort onToast={showSendToast} />
+      </div>
+    )
+  }
+
   // ── Text round (warm texts) takes over the whole tab the same way.
   if (textRoundOpen) {
     return (
@@ -1526,9 +1552,17 @@ function CRMSTabInner() {
           </div>
         )}
         <button
+          onClick={() => setWarmListOpen(true)}
+          title="Sort the agents found in your inbox: Warm / Cold / Cut"
+          className="ml-auto flex items-center gap-1.5 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:border-amber-500/50 px-3 py-1.5 rounded transition-colors"
+        >
+          <Mail className="w-3.5 h-3.5" />
+          Warm list
+        </button>
+        <button
           onClick={() => setTextRoundOpen(true)}
           title="Warm texts: one text every 4 months to warm agents with no email"
-          className="ml-auto flex items-center gap-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-500/50 px-3 py-1.5 rounded transition-colors"
+          className="flex items-center gap-1.5 text-xs font-medium text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-500/50 px-3 py-1.5 rounded transition-colors"
         >
           <MessageSquare className="w-3.5 h-3.5" />
           Text round
