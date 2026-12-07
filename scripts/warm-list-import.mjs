@@ -64,9 +64,11 @@ function presort(r, live) {
   // Live cross-checks first: they beat the mailbox read.
   if (live.suppressed) return ["cut", "On the do-not-email list (suppressed)"]
   if (live.cold && ["unsubscribed", "suppressed"].includes(live.cold.status)) return ["cut", `Cold list says ${live.cold.status}`]
+  if (live.card && live.card.category && live.card.category !== "Agent") return ["cut", `On your Relationships tab as ${live.card.category}, not an agent`]
   if (live.card && live.card.status === "do_not_contact") return ["cut", "Card is marked do-not-contact"]
   if (live.card && live.card.ladder === "E") return ["cut", "Card is on Let go"]
   if (live.card && ["A", "B", "C"].includes(live.card.ladder)) return ["done", `Already ${live.card.ladder === "C" ? "warm" : live.card.ladder} on the card`]
+  if (live.card && live.card.ladder === "D") return ["cold", "Card is on D (cold) from your agent sort"]
   if (live.cold && ["bounced", "bad_email"].includes(live.cold.status)) return ["cut", "This email bounced on the cold list"]
 
   if (rec.startsWith("exclude") && /let go|on E\b/i.test(rec)) return ["cut", "Card is on Let go"]
@@ -95,11 +97,18 @@ const rows = JSON.parse(fs.readFileSync(FILE, "utf-8"))
 console.log(`candidates in file: ${rows.length}`)
 
 const [cards, cold, supp] = await Promise.all([
-  fetchAll("relationships", "id, name, email, status, ladder"),
+  fetchAll("relationships", "id, name, email, status, ladder, category"),
   fetchAll("campaign_contacts", "id, email, alt_emails, status"),
   fetchAll("suppression", "id, email"),
 ])
 const cardByEmail = new Map(cards.filter(c => c.email).map(c => [low(c.email), c]))
+// Same person, different email: match "first last" (also "Last, First").
+const nameKey = s => {
+  const p = normName(/,/.test(s || "") ? s.split(",").reverse().join(" ") : s).split(" ").filter(Boolean)
+  return p.length < 2 ? null : `${p[0]} ${p[p.length - 1]}`
+}
+const cardsByName = new Map()
+for (const c of cards) { const k = nameKey(c.name); if (k) cardsByName.set(k, cardsByName.has(k) ? null : c) } // null = ambiguous
 const coldByEmail = new Map()
 for (const c of cold) {
   if (c.email) coldByEmail.set(low(c.email), c)
@@ -117,10 +126,11 @@ for (const r of sorted) {
   const email = low(r.email)
   if (!email || seenEmail.has(email)) continue
   seenEmail.add(email)
-  const live = { card: cardByEmail.get(email) || null, cold: coldByEmail.get(email) || null, suppressed: suppSet.has(email) }
+  const nk = nameKey(r.name)
+  const live = { card: cardByEmail.get(email) || (nk && cardsByName.get(nk)) || null, cold: coldByEmail.get(email) || null, suppressed: suppSet.has(email) }
   let [suggestion, reason] = presort(r, live)
   const flags = []
-  if (live.card) flags.push(`Card: ${live.card.name || "unnamed"}${live.card.ladder ? ` (${live.card.ladder})` : ""}`)
+  if (live.card) flags.push(`Card: ${live.card.name || "unnamed"} (${[live.card.category, live.card.ladder].filter(Boolean).join(", ")})${low(live.card.email) === email ? "" : " by name"}`)
   else flags.push("No card")
   if (live.cold) flags.push(`On cold list (${live.cold.status})`)
   if (live.suppressed) flags.push("Suppressed")
