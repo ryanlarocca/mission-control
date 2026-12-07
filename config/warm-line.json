@@ -1,0 +1,7 @@
+{
+  "_about": "The warm letter line (Warm January 2027): personal letters to past leads print ONE number. While `active` is false the number keeps today's routing (Office - Info: business-card style office line, no Jackie, no drip). Flip `active` to true and deploy on launch day — see briefs/RUNBOOK_MF_JAN27_SCAN_CARD_AND_WARM_LINE.md. Read by lib/warmLine.ts.",
+  "number": "+14084930632",
+  "label": "WARM-JAN-2027",
+  "campaign_name": "Warm January 2027",
+  "active": false
+}

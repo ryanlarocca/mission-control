@@ -11,8 +11,9 @@ import { OWED_PREFIX } from "./next-touch"
 import { pacificDate, pacificDatePlusDays } from "@/lib/pacificDate"
 import { parseAnalyzedAppointment, type AnalyzedAppointment } from "@/lib/appointmentTime"
 import { reachNumber } from "./leadPhones"
+import { WARM_LINE, applyWarmLine } from "./warmLine"
 
-export const CAMPAIGN_MAP: Record<string, string> = {
+const BASE_CAMPAIGN_MAP: Record<string, string> = {
   "+16504364279": "MFM-A",
   "+16506803671": "MFM-B",
   // Outbound caller-ID number used by /api/leads/call. Listed here so that
@@ -75,7 +76,7 @@ export const CAMPAIGN_MAP: Record<string, string> = {
 // NEVER stamp a fresh drip cadence — a caller to an office line is responding
 // to email outreach or existing business, and auto-enrolling them in the
 // direct-mail drip would text mailer follow-ups at vendors/agents/clients.
-export const OFFICE_NUMBERS = new Set([CARD_LINE, "+14084930632"])
+const BASE_OFFICE_NUMBERS: readonly string[] = [CARD_LINE, "+14084930632"]
 // The business-card line ("Office — Ryan") — lib/card-line.ts, re-exported.
 export { CARD_LINE }
 
@@ -86,7 +87,7 @@ export { CARD_LINE }
 // to the NEW mailer — the new event row takes this line's label (earlier
 // rows keep theirs, so the card shows both campaigns), and the cluster
 // counts for both campaigns. Both A/B lines (418-6294 = A, 418-8450 = B).
-export const SOURCE_OVERRIDE_NUMBERS = new Set(["+14084186294", "+14084188450"])
+const BASE_SOURCE_OVERRIDE_NUMBERS: readonly string[] = ["+14084186294", "+14084188450"]
 // Reused lines (2026-12-03): MFM-A / MFM-B print again on MF January 2027.
 // They are not in SOURCE_OVERRIDE_NUMBERS: they override only once a campaign
 // declaring their label (campaigns.line_label) has started — see
@@ -99,11 +100,27 @@ export const SOURCE_OVERRIDE_NUMBERS = new Set(["+14084186294", "+14084188450"])
 // got something in the mail, so the website, outbound, office and agents
 // lines stay on voicemail. 408-337-2785 is Legacy DM but is the Jackie test
 // line (its webhook is /api/voice-test/twiml), so it isn't listed.
-export const JACKIE_LINES: ReadonlySet<string> = new Set([
+const BASE_JACKIE_LINES: readonly string[] = [
   "+14084186294", "+14084188450", // NOO Q4 2026 A / B
   "+16504364279", "+16506803671", // MFM-A / MFM-B
   "+14083419402", "+14083573440", "+14083573835", "+14083654925", // Legacy DM
-])
+]
+
+// The warm letter line (Warm January 2027, lib/warmLine.ts): while
+// config/warm-line.json `active` is false these four tables are exactly the
+// base ones above. Active → 408-493-0632 is labelled WARM-JAN-2027, leaves
+// OFFICE_NUMBERS and joins SOURCE_OVERRIDE_NUMBERS + JACKIE_LINES, i.e. it is
+// routed like the other mailer lines.
+const LINES = applyWarmLine(WARM_LINE, {
+  campaignMap: BASE_CAMPAIGN_MAP,
+  officeNumbers: [...BASE_OFFICE_NUMBERS],
+  jackieLines: [...BASE_JACKIE_LINES],
+  overrideNumbers: [...BASE_SOURCE_OVERRIDE_NUMBERS],
+})
+export const CAMPAIGN_MAP: Record<string, string> = LINES.campaignMap
+export const OFFICE_NUMBERS = new Set(LINES.officeNumbers)
+export const SOURCE_OVERRIDE_NUMBERS = new Set(LINES.overrideNumbers)
+export const JACKIE_LINES: ReadonlySet<string> = new Set(LINES.jackieLines)
 
 // The labels those lines carry (their CAMPAIGN_MAP values). An email alias
 // whose config/email-campaigns.json source is one of these labels is an
@@ -656,6 +673,9 @@ export type LeadType =
   // since the last drip?") and to badge separately in the timeline.
   | "drip_imessage"
   | "drip_email"
+  // 2026-12-06: the card made from a scanned letter (lib/scanCard) — not
+  // the person talking and not Ryan reaching out.
+  | "scan"
 
 // Phase 7D lifecycle. Statuses are mutually exclusive stages in the funnel
 // that Ryan moves a lead through manually. Temperature (hot/warm/cold) lives
