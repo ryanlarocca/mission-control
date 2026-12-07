@@ -41,7 +41,7 @@ function orTerm(term: string): Pred {
     const parts = splitTop(t.slice(4, -1)).map(orTerm)
     return r => parts.every(p => p(r))
   }
-  const m = t.match(/^([a-z_]+)\.(not\.)?(eq|neq|is|gte|lte|gt|lt|in|ilike)\.(.*)$/)
+  const m = t.match(/^([a-z_]+)\.(not\.)?(eq|neq|is|gte|lte|gt|lt|in|ilike|like|cs)\.(.*)$/)
   if (!m) throw new Error(`memorySupabase: can't parse or-term "${t}"`)
   const [, col, not, op, raw] = m
   const val = raw
@@ -56,6 +56,8 @@ function orTerm(term: string): Pred {
     case "lt": p = r => r[col] != null && cmp(r[col], val) < 0; break
     case "in": { const set = new Set(val.replace(/^\(|\)$/g, "").split(",")); p = r => set.has(String(r[col])); break }
     case "ilike": { const re = likeRe(val); p = r => re.test(String(r[col] ?? "")); break }
+    case "like": { const re = likeRe(val); p = r => re.test(String(r[col] ?? "")); break }
+    case "cs": { const want = val.replace(/^\{|\}$/g, "").split(",").filter(Boolean); p = r => Array.isArray(r[col]) && want.every(w => (r[col] as unknown[]).map(String).includes(w)); break }
     default: throw new Error(op)
   }
   return not ? (r => !p(r)) : p
@@ -68,7 +70,11 @@ export interface MemoryDb {
   writes: [string, string, Row[]][]
 }
 
-export function memorySupabase(seed: Record<string, Row[]> = {}): MemoryDb {
+/** A partial unique index: two rows matching `where` may not share `cols`. */
+export interface MemoryUnique { cols: string[]; where?: (r: Row) => boolean }
+class UniqueViolation { constructor(readonly error: { code: string; message: string }) {} }
+
+export function memorySupabase(seed: Record<string, Row[]> = {}, opts: { unique?: Record<string, MemoryUnique[]>; beforeInsert?: (table: string, rows: Row[]) => void } = {}): MemoryDb {
   const tables: Record<string, Row[]> = {}
   for (const [k, v] of Object.entries(seed)) tables[k] = v.map(r => ({ ...r }))
   const writes: [string, string, Row[]][] = []
@@ -88,7 +94,16 @@ export function memorySupabase(seed: Record<string, Row[]> = {}): MemoryDb {
     const run = () => {
       const rows = tableOf(table)
       if (mode === "insert") {
-        const made = payload.map(r => ({ id: r.id ?? newId(), created_at: r.created_at ?? new Date().toISOString(), ...r }))
+        opts.beforeInsert?.(table, payload)
+        const made: Row[] = payload.map(r => ({ id: r.id ?? newId(), created_at: r.created_at ?? new Date().toISOString(), ...r }))
+        for (const u of opts.unique?.[table] ?? []) {
+          const applies = (r: Row) => (u.where ? u.where(r) : true) && u.cols.every(c => r[c] != null)
+          for (const r of made.filter(applies)) {
+            if (rows.some(x => applies(x) && u.cols.every(c => x[c] === r[c]))) {
+              throw new UniqueViolation({ code: "23505", message: `duplicate key value violates unique constraint (${u.cols.join(", ")})` })
+            }
+          }
+        }
         rows.push(...made)
         writes.push([table, "insert", made.map(r => ({ ...r }))])
         return made
@@ -121,7 +136,8 @@ export function memorySupabase(seed: Record<string, Row[]> = {}): MemoryDb {
     }
 
     const result = () => {
-      const data = run()
+      let data: Row[]
+      try { data = run() } catch (e) { if (e instanceof UniqueViolation) return { data: null, error: e.error }; throw e }
       if (single === "one") return data.length === 1 ? { data: data[0], error: null } : { data: null, error: { message: `expected one row, got ${data.length}` } }
       if (single === "maybe") return { data: data[0] ?? null, error: null }
       return { data, error: null }

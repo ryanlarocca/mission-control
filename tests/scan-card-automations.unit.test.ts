@@ -112,7 +112,7 @@ describe("the event handler makes the card", () => {
   it("test scans (seed letter, no first drop date, before the drop) never make a card", async () => {
     for (const [drop, seed] of [[null, false], ["2027-02-01", false], ["2027-01-05", true]] as const) {
       const h = harness(drop, { seed })
-      await h.send([{ event: "scan" }, { event: "checkback", detail: { when: "6m" } }, { event: "checkback_contact", detail: { when: "6m", name: "Pat", phone: "4085550134" } }, { event: "optout" }], DAY1)
+      await h.send([{ event: "scan" }, { event: "checkback", detail: { when: "6m" } }, { event: "checkback_contact", detail: { when: "6m", name: "Pat", phone: "4085550134", elapsed_ms: 9000 } }, { event: "optout" }], DAY1)
       expect(h.db.tables.leads).toHaveLength(0)
       expect(h.calls).toEqual({ scanCard: 0, dnc: 0 })
       expect(h.alerts.every(a => a.text.startsWith("TEST · "))).toBe(true)
@@ -141,7 +141,7 @@ describe("the event handler makes the card", () => {
     const h = harness("2027-01-05")
     await h.send([{ event: "scan" }, { event: "checkback", detail: { when: "3m" } }], DAY1)
     expect(h.db.tables.leads[0]).toMatchObject({ recommended_followup_date: "2027-04-20", followup_reason: "Asked on the letter page to hear back in 3 months" })
-    await h.send([{ event: "checkback_contact", detail: { when: "3m", name: "Lee Example", phone: "(408) 555-0177", note: "After the lease" } }], DAY1)
+    await h.send([{ event: "checkback_contact", detail: { when: "3m", name: "Lee Example", phone: "(408) 555-0177", note: "After the lease", elapsed_ms: 9000 } }], DAY1)
     expect(h.db.tables.leads).toHaveLength(1)
     expect(h.db.tables.leads[0]).toMatchObject({ caller_phone: "+14085550177", name: "Lee Example" })
     const alert = h.alerts.at(-1)!
@@ -160,10 +160,10 @@ describe("the event handler makes the card", () => {
 
   it("the mini form: junk is stored only; at most 3 a day per letter make changes", async () => {
     const h = harness("2027-01-05")
-    const junk = await h.send([{ event: "checkback_contact", detail: { when: "6m", name: "x", hp: "filled" } }], DAY1)
+    const junk = await h.send([{ event: "checkback_contact", detail: { when: "6m", name: "x", hp: "filled", elapsed_ms: 9000 } }], DAY1)
     expect(junk).toEqual([{ kind: "checkback_contact", claimed: false, alerted: false }])
     expect(h.db.tables.leads).toHaveLength(0)
-    for (let i = 0; i < 4; i++) await h.send([{ event: "checkback_contact", detail: { when: "6m", note: `note ${i}` } }], DAY1)
+    for (let i = 0; i < 4; i++) await h.send([{ event: "checkback_contact", detail: { when: "6m", note: `note ${i}`, elapsed_ms: 9000 } }], DAY1)
     expect(h.alerts.filter(a => a.text.includes("left their details"))).toHaveLength(3)
     expect(String(h.db.tables.leads[0].message)).not.toContain("note 3")
   })
@@ -240,6 +240,72 @@ describe("Mac mini sweeps", () => {
     expect(await fetchEligibleLeads(db.sb)).toEqual([])
     expect(await fetchAutopilotLeads(db.sb)).toEqual([])
   })
+
+  // The explicit guard (scripts/scan-only.js): a check-back card that HAS a
+  // phone, even one somehow stamped for the drip or autopilot, gets nothing
+  // until the person calls, texts or sends the offer form themselves.
+  const PHONE = "+14085550177"
+  const stamped = (over: Record<string, unknown> = {}) => scanRow({
+    caller_phone: PHONE, recommended_followup_date: "2027-04-20", followup_reason: "Asked on the letter page to hear back in 3 months",
+    status: "new", is_junk: false, is_dnc: false, use_personal_cell: false, last_drip_sent_at: "2027-01-20T17:00:00Z", ...over,
+  })
+
+  it("drip engine: a stamped check-back card with a phone is skipped; their own call makes them a normal drip lead", async () => {
+    const { fetchEligibleLeads } = require("../scripts/drip-engine.js")
+    const db = newDb([stamped({ drip_campaign_type: "direct_mail_call", drip_touch_number: null })])
+    expect(await fetchEligibleLeads(db.sb)).toEqual([])
+    db.tables.leads.push({ id: "call-1", created_at: "2027-04-21T18:00:00Z", lead_type: "call", caller_phone: PHONE, twilio_number: LINE_B, status: "new", is_junk: false, is_dnc: false, use_personal_cell: false, drip_campaign_type: "direct_mail_call", last_drip_sent_at: "2027-04-21T18:00:00Z" })
+    expect((await fetchEligibleLeads(db.sb)).map((l: { id: string }) => l.id)).toEqual(["call-1"])
+  })
+
+  it("drip engine: a scan card with an email (no phone) is skipped too", async () => {
+    const { fetchEligibleLeads } = require("../scripts/drip-engine.js")
+    const db = newDb([stamped({ caller_phone: null, email: "owner@example.com", drip_campaign_type: "direct_mail_call" })])
+    expect(await fetchEligibleLeads(db.sb)).toEqual([])
+  })
+
+  it("autopilot: a check-back card enrolled by mistake is never selected; after their text it is", async () => {
+    const { fetchAutopilotLeads } = require("../scripts/autopilot.js")
+    const db = newDb([stamped({ drip_campaign_type: "autopilot", autopilot_done_at: null })])
+    expect(await fetchAutopilotLeads(db.sb)).toEqual([])
+    db.tables.leads.push({ id: "sms-1", created_at: "2027-04-21T18:00:00Z", lead_type: "sms", caller_phone: PHONE, twilio_number: LINE_B, status: "new" })
+    expect((await fetchAutopilotLeads(db.sb)).map((l: { id: string }) => l.id)).toEqual(["scan-1"])
+  })
+
+  it("autopilot send-time backstop + the shared rule", () => {
+    const { isScanOnlyCluster } = require("../scripts/scan-only.js")
+    expect(isScanOnlyCluster([{ lead_type: "scan" }])).toBe(true)
+    expect(isScanOnlyCluster([{ lead_type: "scan" }, { lead_type: "form" }])).toBe(false)
+    expect(isScanOnlyCluster([])).toBe(false)
+    const src = require("node:fs").readFileSync("scripts/autopilot.js", "utf8") as string
+    // Checked inside the send loop, before anything is written or sent.
+    expect(src.indexOf("if (isScanOnlyCluster(rows))")).toBeGreaterThan(src.indexOf("const rows = await clusterRows(sb, lead)"))
+    expect(src.indexOf("if (isScanOnlyCluster(rows))")).toBeLessThan(src.indexOf("// 1. Killed elsewhere"))
+  })
+
+  it("the judge never rules on (or sets a follow-up for) a phone whose rows are all scan rows", async () => {
+    const { judgePhone } = require("../scripts/judge.js")
+    const db = newDb([stamped()])
+    expect(await judgePhone(db.sb, {}, PHONE, { write: true })).toEqual({ phone: PHONE, skipped: "scan_only" })
+    expect(db.writes.filter(([t]) => t === "leads" || t === "lead_verdicts")).toEqual([])
+  })
+
+  it("Follow Ups: the check-back card with a phone shows on its date only", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      current.db = newDb([stamped({ status: "nurture" })])
+      const { GET } = await import("@/app/api/follow-ups/route")
+      const rows = async () => ((await (await GET(new NextRequest("https://mc.test/api/follow-ups"))).json()) as { rows: unknown[] }).rows
+      vi.setSystemTime(new Date("2027-01-21T18:00:00Z"))
+      expect(await rows()).toHaveLength(0)
+      vi.setSystemTime(new Date("2027-04-19T18:00:00Z"))
+      expect(await rows()).toHaveLength(0)
+      vi.setSystemTime(new Date("2027-04-20T18:00:00Z"))
+      expect(await rows()).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("counts and rules", () => {
@@ -262,7 +328,7 @@ describe("counts and rules", () => {
   it("status rules: the scan row is neither the person talking nor Ryan reaching out", () => {
     const now = Date.parse("2027-03-20T18:00:00Z")
     const base: ClusterRow = { id: "c", created_at: "2027-01-21T18:00:00Z", twilio_number: LINE_B, caller_phone: "+14085550100", email: null, status: "active", lead_type: "call" }
-    const scan: ClusterRow = { id: "s", created_at: "2027-01-25T18:00:00Z", twilio_number: null, caller_phone: "+14085550100", email: null, status: "new", lead_type: "scan" }
+    const scan: ClusterRow = { id: "s", created_at: "2027-01-25T18:00:00Z", twilio_number: null, caller_phone: "+14085550100", email: null, status: "nurture", lead_type: "scan" }
     const facts = { current: "active" as const, isDnc: false, dealLocked: false, hasMilestone: false }
     // Without Ryan ever reaching out the quiet rule leaves them alone — the scan row isn't outreach.
     expect(decideQuietMove([base, scan], facts as never, now)).toBeNull()

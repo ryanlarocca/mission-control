@@ -19,6 +19,7 @@ import {
   sameOwner,
   scanCardInsert,
 } from "@/lib/scanCard"
+import { parseLetterForm } from "@/lib/scan"
 import { memorySupabase } from "./fixtures/memorySupabase"
 
 // "A scan makes a card" (owner, 2026-12-06) — lib/scanCard against an
@@ -65,19 +66,35 @@ describe("check-back dates and the mini form (pure)", () => {
     expect(addMonthsToDay("2027-11-30", 3)).toBe("2028-02-29")
   })
 
+  it("spam guards are the offer form's: trap box filled → dropped, too fast or no timer → dropped, no trap box → fine", () => {
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", hp: "bot", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", hp: "   ", elapsed_ms: 9000 }).ok).toBe(true)
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: 2999 })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: 3000 }).ok).toBe(true)
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: "4500" }).ok).toBe(true)
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: "soon" })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "6m", name: "Pat" })).toEqual({ ok: false, reason: "spam" })
+    // Same verdicts as the offer form on the same guard values.
+    for (const g of [{ hp: "x", elapsed_ms: 9000 }, { elapsed_ms: 100 }, {}, { elapsed_ms: 9000 }]) {
+      const form = parseLetterForm({ name: "Pat Example", phone: "408-555-0134", ...g })
+      const mini = parseCheckbackContact({ when: "3m", name: "Pat Example", phone: "408-555-0134", ...g })
+      expect(mini.ok, JSON.stringify(g)).toBe(form.ok)
+    }
+  })
+
   it("cleans the mini form like the letter form", () => {
-    const ok = parseCheckbackContact({ when: "6m", name: "  Pat\u0007 Example ", phone: "(408) 555-0134", property: "123 Test St", note: "Call after the lease is up" })
+    const ok = parseCheckbackContact({ when: "6m", name: "  Pat\u0007 Example ", phone: "(408) 555-0134", property: "123 Test St", note: "Call after the lease is up", elapsed_ms: 9000 })
     expect(ok).toEqual({ ok: true, contact: { when: "6m", name: "Pat Example", phone: "+14085550134", property: "123 Test St", note: "Call after the lease is up" } })
-    expect(parseCheckbackContact({ when: "6m", name: "Pat", hp: "bot" })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "6m", name: "Pat", hp: "bot", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "spam" })
     expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: 400 })).toEqual({ ok: false, reason: "spam" })
     expect(parseCheckbackContact({ when: "6m", name: "Pat", elapsed_ms: 9000 }).ok).toBe(true)
-    expect(parseCheckbackContact({ when: "6m", name: "see www.example.com" })).toEqual({ ok: false, reason: "spam" })
-    expect(parseCheckbackContact({ when: "6m", note: "http://a http://b http://c" })).toEqual({ ok: false, reason: "spam" })
-    expect(parseCheckbackContact({ when: "2y", name: "Pat" })).toEqual({ ok: false, reason: "no_when" })
-    expect(parseCheckbackContact({ when: "3m", property: "123 Test St" })).toEqual({ ok: false, reason: "empty" })
+    expect(parseCheckbackContact({ when: "6m", name: "see www.example.com", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "6m", note: "http://a http://b http://c", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "spam" })
+    expect(parseCheckbackContact({ when: "2y", name: "Pat", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "no_when" })
+    expect(parseCheckbackContact({ when: "3m", property: "123 Test St", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "empty" })
     // A number that isn't a real US number is dropped, not stored.
-    expect(parseCheckbackContact({ when: "3m", phone: "12345" })).toEqual({ ok: false, reason: "empty" })
-    const capped = parseCheckbackContact({ when: "1y", name: "N".repeat(200), note: "x".repeat(900), property: "p".repeat(300) })
+    expect(parseCheckbackContact({ when: "3m", phone: "12345", elapsed_ms: 9000 })).toEqual({ ok: false, reason: "empty" })
+    const capped = parseCheckbackContact({ when: "1y", name: "N".repeat(200), note: "x".repeat(900), property: "p".repeat(300), elapsed_ms: 9000 })
     expect(capped.ok && [capped.contact.name?.length, capped.contact.note?.length, capped.contact.property?.length]).toEqual([80, 500, 120])
   })
 
@@ -91,7 +108,7 @@ describe("the card row", () => {
   it("is quiet by construction: no phone, email, line, drip, follow-up, ladder, temperature", () => {
     const row = scanCardInsert(record, JAN_B)
     expect(row).toMatchObject({
-      lead_type: SCAN_LEAD_TYPE, source: "Letter scan", source_type: "direct_mail", status: "new",
+      lead_type: SCAN_LEAD_TYPE, source: "Letter scan", source_type: "direct_mail", status: "nurture",
       caller_phone: null, email: null, twilio_number: null,
       name: "Pat Example", property_address: "123 Test St, Sampletown, CA 95000",
       mail_record_id: REC, mail_match_method: "auto_code", campaign_id: JAN_B,
@@ -192,7 +209,7 @@ describe("check-back on the card", () => {
 
   it("the mini form: name, phone and note go on the scan card; the phone is the card's phone", async () => {
     const m = db()
-    const c = parseCheckbackContact({ when: "3m", name: "Lee Example", phone: "408-555-0177", note: "Tenant moving out in spring", property: "125 Test St" })
+    const c = parseCheckbackContact({ when: "3m", name: "Lee Example", phone: "408-555-0177", note: "Tenant moving out in spring", property: "125 Test St", elapsed_ms: 9000 })
     if (!c.ok) throw new Error("bad fixture")
     const r = await applyCheckbackContact(m.sb, record, c.contact, NOW)
     expect(r.ok).toBe(true)
@@ -214,7 +231,7 @@ describe("check-back on the card", () => {
 describe("take me off", () => {
   it("marks only the letter's scan rows do-not-contact + dead", async () => {
     const m = db({ leads: [
-      { id: "scan-1", lead_type: "scan", mail_record_id: REC, status: "new", is_dnc: false },
+      { id: "scan-1", lead_type: "scan", mail_record_id: REC, status: "nurture", is_dnc: false },
       { id: "call-1", lead_type: "call", mail_record_id: REC, caller_phone: "+14085550100", status: "new", is_dnc: false },
     ] })
     expect(await markScanCardsDnc(m.sb, REC)).toBe(1)
@@ -329,5 +346,63 @@ describe("timeline and summary words for checkback_contact", () => {
     expect(text.startsWith("TEST · 📇 <b>Letter page</b> — left their details to hear back in 3 months")).toBe(true)
     expect(text).toContain("🙋 Lee &lt;b&gt;Example&lt;/b&gt;")
     expect(text).toContain("📞 408-555-0177")
+  })
+})
+
+describe("one card per letter, guaranteed (partial unique index)", () => {
+  const scanOnly = { cols: ["mail_record_id"], where: (r: Record<string, unknown>) => r.lead_type === "scan" }
+
+  it("the migration declares the index ensureScanCard relies on", async () => {
+    const { readFileSync } = await import("node:fs")
+    const sql = readFileSync("supabase/migrations/2026-12-06_one_scan_card_per_letter.sql", "utf8")
+    expect(sql).toMatch(/create unique index if not exists leads_one_scan_card_per_letter\s+on public\.leads \(mail_record_id\)\s+where lead_type = 'scan'/)
+  })
+
+  it("losing the race: another request's card wins, ours returns it, still one card", async () => {
+    let raced = false
+    const m = memorySupabase(
+      { campaigns, mail_records: [mailRecord], leads: [], scan_events: [] },
+      {
+        unique: { leads: [scanOnly] },
+        // The other request inserts its card between our lookup and our insert.
+        beforeInsert: (table, rows) => {
+          if (raced || table !== "leads" || rows[0]?.lead_type !== "scan") return
+          raced = true
+          m.tables.leads.push({ id: "winner", created_at: "2027-01-20T17:59:59Z", ...scanCardInsert(record, JAN_B) })
+        },
+      },
+    )
+    const r = await ensureScanCard(m.sb, record)
+    expect(raced).toBe(true)
+    expect(r).toEqual({ kind: "linked", lead: expect.objectContaining({ id: "winner", scan_only: true }) })
+    expect(m.tables.leads.filter(l => l.lead_type === "scan" && l.mail_record_id === REC)).toHaveLength(1)
+  })
+
+  it("two requests at once: one creates, the other gets the same card", async () => {
+    const m = memorySupabase({ campaigns, mail_records: [mailRecord], leads: [], scan_events: [] }, { unique: { leads: [scanOnly] } })
+    const [a, b] = await Promise.all([ensureScanCard(m.sb, record), ensureScanCard(m.sb, record)])
+    const kinds = [a.kind, b.kind].sort()
+    expect(kinds).toEqual(["created", "linked"])
+    const ids = [a, b].map(x => ("lead" in x ? x.lead.id : null))
+    expect(ids[0]).toBe(ids[1])
+    expect(m.tables.leads.filter(l => l.lead_type === "scan")).toHaveLength(1)
+  })
+
+  it("the index covers scan rows only: a call linked to the same letter is fine", async () => {
+    const m = memorySupabase({ campaigns, mail_records: [mailRecord], leads: [{ id: "scan-1", ...scanCardInsert(record, JAN_B) }] }, { unique: { leads: [scanOnly] } })
+    const { error } = await m.sb.from("leads").insert({ lead_type: "call", mail_record_id: REC, caller_phone: "+14085550100" })
+    expect(error).toBeNull()
+  })
+
+  it("any other insert error is still a failure", async () => {
+    const m = memorySupabase({ campaigns, mail_records: [mailRecord], leads: [] }, { beforeInsert: () => { throw new Error("connection reset") } })
+    const r = await ensureScanCard(m.sb, record)
+    expect(r).toEqual({ kind: "failed", error: "connection reset" })
+  })
+})
+
+describe("status: nurture until they reach out", () => {
+  it("the card is created Nurture, so it is not in the Leads tab New list", () => {
+    expect(scanCardInsert(record, JAN_B).status).toBe("nurture")
   })
 })

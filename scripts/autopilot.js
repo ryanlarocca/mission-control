@@ -59,6 +59,7 @@
 "use strict"
 
 const { writeTouch, WRITER_MODEL } = require("./autopilot-writer.js")
+const { dropScanOnly, isScanOnlyCluster } = require("./scan-only.js")
 
 const DAY = 86400000
 // Touch → days after the previous text (touch 1 = on enrolment).
@@ -394,7 +395,9 @@ async function fetchAutopilotLeads(sb) {
     .order("last_drip_sent_at", { ascending: true, nullsFirst: true })
     .limit(1000)
   if (error) throw new Error(`autopilot query failed: ${error.message}`)
-  return data || []
+  // Never a check-in text / email to a letter-scan card the person hasn't
+  // answered themselves (scripts/scan-only.js).
+  return dropScanOnly(sb, data || [], "[autopilot]")
 }
 
 async function stopAutopilot(sb, lead, patch = {}) {
@@ -468,6 +471,10 @@ async function runAutopilot(sb, deps) {
       const rows = await clusterRows(sb, lead)
       const emailPerson = isEmailPerson(lead)
       const label = `${lead.name || lead.caller_phone || lead.email} (${lead.caller_phone || lead.email})`
+
+      // 0. Send-time backstop: a letter-scan card they never answered
+      // themselves gets nothing (scripts/scan-only.js).
+      if (isScanOnlyCluster(rows)) { bump("skipped_scan_only"); continue }
 
       // 1. Killed elsewhere (dead / DNC / junk on any row) → off autopilot.
       if (rows.some((r) => r.is_dnc || r.is_junk || String(r.status || "").toLowerCase() === "dead")) {

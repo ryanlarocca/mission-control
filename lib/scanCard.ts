@@ -107,8 +107,9 @@ const HAS_LETTER = /[A-Za-zÀ-ɏͰ-ϿЀ-ӿ一-鿿가-힯]/
  * The checkback_contact detail → a clean contact, or why not. Cleaned like
  * the 12-4 letter form (lib/scan parseLetterForm): control characters out,
  * every field capped, the phone checked; a filled trap box (`hp`) or a send
- * faster than a person types (`elapsed_ms`, when the page sends it) is spam,
- * so is a name with a link or a note with more than two. At least one of
+ * faster than a person types (`elapsed_ms` missing or under 3 s) is spam,
+ * so is a name with a link or a note with more than two. The page sends
+ * `hp` and `elapsed_ms` exactly as the offer form does. At least one of
  * name / phone / note must survive.
  */
 export function parseCheckbackContact(detail: Record<string, unknown> | null | undefined): CheckbackContactCheck {
@@ -120,10 +121,11 @@ export function parseCheckbackContact(detail: Record<string, unknown> | null | u
     return s || null
   }
   if (typeof d.hp === "string" && d.hp.trim()) return { ok: false, reason: "spam" }
-  if (d.elapsed_ms !== undefined) {
-    const elapsed = typeof d.elapsed_ms === "number" ? d.elapsed_ms : Number(d.elapsed_ms)
-    if (!Number.isFinite(elapsed) || elapsed < LETTER_FORM_MIN_MS) return { ok: false, reason: "spam" }
-  }
+  // Same two guards as the 12-4 offer form (lib/scan parseLetterForm): a
+  // filled trap box, or no believable time on the form (missing or under
+  // LETTER_FORM_MIN_MS). A missing trap box is fine.
+  const elapsed = typeof d.elapsed_ms === "number" ? d.elapsed_ms : Number(d.elapsed_ms)
+  if (!Number.isFinite(elapsed) || elapsed < LETTER_FORM_MIN_MS) return { ok: false, reason: "spam" }
   const when = checkbackWhen(d.when)
   if (!when) return { ok: false, reason: "no_when" }
   let name = text("name", CHECKBACK_CONTACT_LIMITS.name)
@@ -181,7 +183,11 @@ export function scanCardInsert(record: ScanRecord, campaignId: string | null): R
       `Scanned the QR code on letter ${version ?? ""}`.trim() + " — hasn't called, texted or sent the form yet",
       mailing ? `Mailing address: ${mailing}` : null,
     ].filter(Boolean).join("\n"),
-    status: "new",
+    // Nurture, not New (owner, 2026-12-06: "Am I going to want to see them in
+    // my lead follow-up? No"): kept out of the Leads tab New list. Once the
+    // person calls / texts / sends the form, their own row (status New) drives
+    // the card — statusAnchor and the Leads tab read the newest non-scan row.
+    status: "nurture",
     is_junk: false,
     mail_record_id: record.id,
     mail_match_method: "auto_code",
@@ -257,6 +263,11 @@ export async function scanCardCampaignId(sb: SupabaseClient, record: ScanRecord)
   return record.campaign_id
 }
 
+/** Postgres unique_violation (23505), as PostgREST reports it. */
+export function isUniqueViolation(error: { code?: string | null } | null | undefined): boolean {
+  return error?.code === "23505"
+}
+
 export type EnsureCardResult =
   | { kind: "created"; lead: CardLead }
   | { kind: "linked"; lead: CardLead }
@@ -293,6 +304,12 @@ export async function ensureScanCard(sb: SupabaseClient, record: ScanRecord, opt
     }
     const campaignId = await scanCardCampaignId(sb, record)
     const { data, error } = await sb.from("leads").insert(scanCardInsert(record, campaignId)).select("id, caller_phone, name, lead_type").single()
+    if (error && isUniqueViolation(error)) {
+      // Another request made this letter's card first (the partial unique
+      // index leads_one_scan_card_per_letter): that card is the one.
+      const other = await linkedCard(sb, record.id)
+      if (other) return { kind: "linked", lead: other }
+    }
     if (error || !data) return { kind: "failed", error: error?.message ?? "insert returned nothing" }
     const row = data as { id: string; caller_phone: string | null; name: string | null; lead_type: string | null }
     return { kind: "created", lead: { ...row, scan_only: true } }

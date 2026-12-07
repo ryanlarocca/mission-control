@@ -512,7 +512,12 @@ function groupLeads(leads: Lead[]): LeadGroup[] {
     )
     const newestFirst = [...ascending].reverse()
     const mostRecent = newestFirst[0]
-    const mostRecentInbound = newestFirst.find(e => !isOutbound(e)) || null
+    // A letter-scan row (lib/scanCard, status nurture) never drives the card
+    // once the person has reached out: their own newest row does.
+    const mostRecentInbound =
+      newestFirst.find(e => !isOutbound(e) && e.lead_type !== "scan") ||
+      newestFirst.find(e => !isOutbound(e)) ||
+      null
     const inboundCount = ascending.filter(e => !isOutbound(e)).length
     // Status comes from the most recent inbound (if any) so an outbound
     // "contacted" insert doesn't clobber the existing inbound's status.

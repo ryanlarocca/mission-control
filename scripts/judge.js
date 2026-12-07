@@ -65,6 +65,7 @@
 
 "use strict"
 
+const { isScanOnlyCluster } = require("./scan-only.js")
 const DAY = 86400000
 const SETTLE_MS = 20 * 60000          // let transcription / Ryan's reply land before judging
 const WAIT_ON_THEM_DAYS = 3
@@ -610,6 +611,9 @@ async function saveCallback(sb, phone, rows, f, llm, deps) {
 async function judgePhone(sb, deps, phone, opts = {}) {
   const rows = await loadRows(sb, phone)
   if (!rows.length) return { phone, skipped: "no rows" }
+  // A letter-scan card with a phone from the check-back form: they haven't
+  // said anything, so there is nothing to rule on and no follow-up to set.
+  if (isScanOnlyCluster(rows)) return { phone, skipped: "scan_only" }
   const f = facts(rows)
   f.source = [...rows].reverse().find((r) => r.source)?.source || null
   if (f.isJunk) return { phone, skipped: "junk" }

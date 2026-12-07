@@ -145,6 +145,10 @@ export type ArmDecision = {
 export type CallerHistory = {
   /** Most recent name / property on this number's lead rows; null = no prior lead row. */
   prior: { name: string | null; property_address: string | null } | null
+  /** Every prior row is a letter-scan card (lib/scanCard): the number came off
+   *  the letter page's check-back form, they never called or texted. Not a
+   *  known caller — they get the first-time path. */
+  priorScanOnly?: boolean
   relationship: boolean
   /** In Ryan's iPhone call log. */
   iphone: boolean
@@ -167,6 +171,8 @@ export function decideArm(input: {
   jackieToday: number
   forced: boolean
   history: CallerHistory
+  /** The warm line with known_caller "jackie" (lib/warmLine): a known caller gets Jackie, not the voicemail. */
+  knownCallerToJackie?: boolean
 }): ArmDecision {
   if (input.forced) return { arm: null, jackie: !input.answered, reason: "test number" }
   const h = input.anonymous ? NO_HISTORY : input.history
@@ -175,11 +181,11 @@ export function decideArm(input: {
   if (input.answered) return { arm, jackie: false, reason: "Ryan answered" }
   if (h.relationship) return { arm, jackie: false, reason: "Relationships contact" }
   if (h.dnc) return { arm, jackie: false, reason: "asked to come off the list" }
-  if (!h.prior && h.iphone) return { arm, jackie: false, reason: "in Ryan's iPhone history, no lead card" }
+  if ((!h.prior || h.priorScanOnly) && h.iphone) return { arm, jackie: false, reason: "in Ryan's iPhone history, no lead card" }
   // Ryan 2026-11-06: returning callers go to his voicemail "for now". Jackie
   // can't see the card's appointments or his last contact, so a caller
   // confirming tonight's meeting (Barbara) got "I'll pass that along".
-  if (known) return { arm, jackie: false, reason: "returning caller → Ryan's voicemail" }
+  if (known && !input.knownCallerToJackie) return { arm, jackie: false, reason: "returning caller → Ryan's voicemail" }
   if (input.anonymous && input.anonymousJackieToday >= ANONYMOUS_JACKIE_PER_DAY) {
     return { arm: null, jackie: false, reason: "withheld-number Jackie cap reached today" }
   }
@@ -199,7 +205,7 @@ export function decideArm(input: {
  * Jackie's routing always agree.
  */
 export async function callerHistory(sb: SupabaseClient, phone: string, currentLeadId: string | null): Promise<CallerHistory> {
-  let q = sb.from("leads").select("name, property_address, is_dnc, mail_record_id").eq("caller_phone", phone).order("created_at", { ascending: false }).limit(50)
+  let q = sb.from("leads").select("name, property_address, is_dnc, mail_record_id, lead_type").eq("caller_phone", phone).order("created_at", { ascending: false }).limit(50)
   if (currentLeadId) q = q.neq("id", currentLeadId)
   const [leads, rels, calls, dnc] = await Promise.all([
     q,
@@ -209,7 +215,7 @@ export async function callerHistory(sb: SupabaseClient, phone: string, currentLe
   ])
   if (leads.error) throw new Error(`caller history leads read: ${leads.error.message}`)
   if (calls.error) throw new Error(`caller history phone_calls read: ${calls.error.message}`)
-  const rows = (leads.data ?? []) as { name: string | null; property_address: string | null; is_dnc: boolean | null; mail_record_id: string | null }[]
+  const rows = (leads.data ?? []) as { name: string | null; property_address: string | null; is_dnc: boolean | null; mail_record_id: string | null; lead_type?: string | null }[]
   const firstOf = (k: "name" | "property_address") => rows.map((r) => r[k]?.trim()).find((v): v is string => !!v) ?? null
   const recordId = rows.find((r) => r.mail_record_id)?.mail_record_id ?? null
   let mailed: string | null = null
@@ -220,6 +226,7 @@ export async function callerHistory(sb: SupabaseClient, phone: string, currentLe
   }
   return {
     prior: rows.length ? { name: firstOf("name"), property_address: mailed ?? firstOf("property_address") } : null,
+    ...(rows.length && rows.every((r) => r.lead_type === "scan") ? { priorScanOnly: true } : {}),
     relationship: rels.length > 0,
     relationshipName: rels[0]?.name?.trim() || null,
     iphone: (calls.data?.length ?? 0) > 0,
@@ -230,7 +237,7 @@ export async function callerHistory(sb: SupabaseClient, phone: string, currentLe
 
 /** Has this number reached us before, by any path Jackie counts? */
 export function isKnownCaller(h: CallerHistory): boolean {
-  return !!h.prior || h.relationship || h.iphone
+  return (!!h.prior && !h.priorScanOnly) || h.relationship || h.iphone
 }
 
 function pacificMidnightIso(): string {

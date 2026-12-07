@@ -28,6 +28,7 @@ const { createClient } = require("@supabase/supabase-js")
 const { anthropicClient: makeAnthropicClient } = require("./llm-usage.cjs")
 const { buildEmailMime } = require("./email-mime.js")
 const { runAutopilot } = require("./autopilot.js")
+const { dropScanOnly } = require("./scan-only.js")
 
 // ─── env loader (matches scripts/run-migration.mjs) ─────────────────────────
 
@@ -1517,7 +1518,9 @@ async function fetchEligibleLeads(sb) {
   // backfill script does the durable cleanup; this is just defense in
   // depth so a transient race or future regression can't put us back into
   // the duplicate-queue hole).
-  return dedupeByCluster(data || [])
+  // A letter-scan card with no call / text / form from them never gets a
+  // drip touch, whatever stamp it carries (scripts/scan-only.js).
+  return dedupeByCluster(await dropScanOnly(sb, data || [], "[drip]"))
 }
 
 // MIRROR OF lib/leads.ts `clusterKeyOrId` — keep in sync. Engine runs as
