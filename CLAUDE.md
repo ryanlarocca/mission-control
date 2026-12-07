@@ -120,9 +120,10 @@ agent memory `chat-sync-procedure`.
   memory), ask him the open questions, then build.
 - **Code → chat** (Ryan, 2026-11-30): at every official **wrap** →
   `chat-sync.py push-begin` ("NOTHING TO PUSH" = already current); also on
-  the spot when he says "update the chat side". A midnight scheduled task,
-  "Chat app nightly update", sends whatever is still waiting. Never push at
-  other times (after a ship, mid-build) without a wrap or his ask.
+  the spot when he says "update the chat side". The midnight scheduled task
+  was turned off 2026-12-07 (it never worked; Ryan: "stop doing this
+  process"), so don't rebuild one. Never push at other times (after a ship,
+  mid-build) without a wrap or his ask.
 - A sync that fails gets one plain line to Ryan and `chat-sync.py pull-fail
   "<why>"`. Never work around a missing tool.
 - **What the chat app reaches by itself (2026-11-29):** the Board, live, through
