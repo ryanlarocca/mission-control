@@ -229,7 +229,7 @@ if (!warn.length) {
     const sync = path.join(MEMOS, "bridge/chat-sync.py")
     if (fs.existsSync(sync)) {
       const state = execFileSync("python3", [sync, "push-check"], { encoding: "utf8", timeout: 90_000 }).trim()
-      // Ryan 2026-11-30: push at every official wrap; a midnight scheduled task catches whatever is left.
+      // Ryan 2026-11-30: push at every official wrap (the midnight task was turned off 2026-12-07).
       if (state.startsWith("BEHIND")) console.log(`\n→ Last step: the chat app is behind. Run: python3 ${sync} push-begin`)
       else if (state.startsWith("CURRENT")) console.log("\n→ Chat app already has the current state.")
     }
