@@ -1,0 +1,62 @@
+import { NextResponse } from "next/server"
+import fs from "node:fs"
+import { getLeadsClient } from "@/lib/leads"
+
+// Warm owner review (2026-12-07) — the "Warm owners" screen on the
+// Relationships tab (components/widgets/WarmOwnerReview.tsx). Rows come from
+// scripts/warm-owner-review-import.mjs (table warm_owner_review): the January
+// 2027 multifamily warm list, one row per owner, with the 12-6 plan as the
+// suggestion.
+//
+// GET  → every row.
+// POST { ref, decision: "cut" | "cold" | "warm" | "vip" | null }   his pick (null = undo)
+// Nothing here changes the mailing list: picks are recorded, then carried
+// into the January rebuild in a separate step.
+//
+// Local preview before the table exists: set WARM_OWNER_REVIEW_FILE to the
+// import script's --out file and GET reads it (picks can't be saved then).
+export const dynamic = "force-dynamic"
+export const revalidate = 0
+
+const PICKS = new Set(["cut", "cold", "warm", "vip"])
+const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, decision, decided_at"
+
+export async function GET() {
+  try {
+    const sb = getLeadsClient()
+    const { data, error } = await sb.from("warm_owner_review").select(COLS)
+      .order("num", { ascending: true, nullsFirst: false }).limit(2000)
+    if (error) {
+      const file = process.env.WARM_OWNER_REVIEW_FILE
+      if (file && process.env.NODE_ENV !== "production" && fs.existsSync(file)) {
+        const rows = JSON.parse(fs.readFileSync(file, "utf-8")).rows ?? []
+        return NextResponse.json({ rows: rows.map((r: Record<string, unknown>) => ({ decision: null, ...r })), preview: true })
+      }
+      throw error
+    }
+    return NextResponse.json({ rows: data ?? [] })
+  } catch (err) {
+    console.error("crms/warm-owners GET error:", err)
+    return NextResponse.json({ error: "Could not load the warm owners." }, { status: 500 })
+  }
+}
+
+export async function POST(request: Request) {
+  let body: Record<string, unknown>
+  try { body = await request.json() } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }) }
+  const ref = typeof body.ref === "string" ? body.ref : ""
+  const decision = body.decision === null ? null : String(body.decision ?? "")
+  if (!ref || (decision !== null && !PICKS.has(decision))) return NextResponse.json({ error: "Bad request" }, { status: 400 })
+  try {
+    const now = new Date().toISOString()
+    const { data, error } = await getLeadsClient().from("warm_owner_review")
+      .update({ decision, decided_at: decision ? now : null, updated_at: now })
+      .eq("ref", ref).select("ref")
+    if (error) throw error
+    if (!data?.length) return NextResponse.json({ error: "Not found" }, { status: 404 })
+    return NextResponse.json({ ok: true })
+  } catch (err) {
+    console.error("crms/warm-owners POST error:", err)
+    return NextResponse.json({ error: "Could not save." }, { status: 500 })
+  }
+}

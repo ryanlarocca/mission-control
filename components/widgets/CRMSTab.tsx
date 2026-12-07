@@ -19,6 +19,7 @@ import { PinButton } from "./RelationshipPin"
 import { CleanupMode } from "./CleanupMode"
 import { WarmTextRound } from "./WarmTextRound"
 import { WarmListSort } from "./WarmListSort"
+import { WarmOwnerReview } from "./WarmOwnerReview"
 import { DealTracker } from "./DealTracker"
 import { ReplyPlanner } from "./ReplyPlanner"
 import { requestDraft, requestCoach, type Plan, type CoachTurn } from "@/lib/reply-client"
@@ -360,7 +361,10 @@ function CRMSTabInner() {
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("textround") === "1") setTextRoundOpen(true)
     if (new URLSearchParams(window.location.search).get("warmlist") === "1") setWarmListOpen(true)
+    if (new URLSearchParams(window.location.search).get("warmowners") === "1") setWarmOwnersOpen(true)
   }, [])
+  // Warm owner review (2026-12-07): January MF warm list → Cut / Cold / Warm / VIP. Link: ?warmowners=1
+  const [warmOwnersOpen, setWarmOwnersOpen] = useState(false)
   // Warm list sort (2026-12-07): mailbox-found agents → Warm / Cold / Cut. Link: ?warmlist=1
   const [warmListOpen, setWarmListOpen] = useState(false)
   const [mobileView, setMobileView]   = useState<"list" | "compose">("list")
@@ -1406,6 +1410,28 @@ function CRMSTabInner() {
     )
   }
 
+  // ── Warm owner review (January mailer) takes over the whole tab the same way.
+  if (warmOwnersOpen) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <p className="text-sm font-semibold text-zinc-100">Warm owners: January mailer</p>
+            <p className="text-xs text-zinc-500">Everyone who ever answered a mailer. One pick each before the list is rebuilt.</p>
+          </div>
+          <button
+            onClick={() => setWarmOwnersOpen(false)}
+            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300 bg-zinc-800 border border-zinc-700 hover:border-zinc-500 px-3 py-1.5 rounded transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+            Exit
+          </button>
+        </div>
+        <WarmOwnerReview onToast={showSendToast} />
+      </div>
+    )
+  }
+
   // ── Warm list sort takes over the whole tab the same way.
   if (warmListOpen) {
     return (
@@ -1558,6 +1584,14 @@ function CRMSTabInner() {
         >
           <Mail className="w-3.5 h-3.5" />
           Warm list
+        </button>
+        <button
+          onClick={() => setWarmOwnersOpen(true)}
+          title="January mailer: go through the warm owners — Cut / Cold / Warm / VIP"
+          className="flex items-center gap-1.5 text-xs font-medium text-amber-300 bg-amber-500/10 border border-amber-500/30 hover:border-amber-500/50 px-3 py-1.5 rounded transition-colors"
+        >
+          <Mail className="w-3.5 h-3.5" />
+          Warm owners
         </button>
         <button
           onClick={() => setTextRoundOpen(true)}
