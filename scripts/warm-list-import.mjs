@@ -50,10 +50,10 @@ const normName = s => low(s).replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim(
 
 // ── Pre-sort rules (Ryan's buy box, 12-7: off-market South Bay houses that
 //    need work + 4–10 unit buildings; he is the actual buyer — wholesalers out).
-const OUT_OF_AREA = /\b(reno|nevada|sacramento|fresno|stockton|modesto|tracy|monterey|pacific grove|carmel|salinas|los angeles|southern california|texas|arizona|oregon|florida)\b/i
+const OUT_OF_AREA = /\b(reno|nevada|sacramento|fresno|stockton|modesto|tracy|monterey|pacific grove|carmel-by-the-sea|salinas|los angeles|southern california|texas|arizona|oregon|florida)\b/i
 const SANTA_CRUZ = /\b(santa cruz|capitola|scotts valley|aptos|watsonville|soquel|ben lomond)\b/i
 const WHOLESALER = /wholesal|disposition|investment solutions|capital homes investments|property investment llc/i
-const NOT_AN_AGENT = /flat-fee|lender|mortgage|loan officer|escrow officer|title rep|contractor\b/i
+const NOT_AN_AGENT = /flat-fee|lender|mortgage|loan officer|escrow officer|title rep/i
 const SF_SALE_BUYER_SIDE = /replied to his off-market sf 6-unit|got his 407 lyon|questions on his 407 lyon|engaged on his sf 6-unit|passed on his sf 6-unit|brought a cash buyer for his sf 6-unit|asked for (the )?(om|financials)|his haight/i
 
 function presort(r, live) {
