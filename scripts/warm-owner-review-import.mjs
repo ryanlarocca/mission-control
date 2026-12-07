@@ -177,7 +177,10 @@ for (const p of people) {
   if (r1 && r1[4]) { mails = `${r1[4]} (found 12-6 in our past lists)`; onTitle = String(r1[3] || "").trim() || null }
   const fd = found.get(num)
   if (fd) { mails = `${fd.mail} (found 12-6)`; onTitle = fd.title || onTitle }
-  if (MAIL_TO_PROPERTY.has(num)) { mails = `the property (your call 12-6: it's their own home)`; }
+  // Ryan 12-7: letters ALWAYS go to the owner's mailing address, NEVER the
+  // subject property. A property-only address counts as no address.
+  const propertyOnly = (MAIL_TO_PROPERTY.has(num) || /^property address only|^the property/i.test(mails || "")) && !fd
+  if (propertyOnly) mails = `NO MAILING ADDRESS (only the property is on file, and letters never go to the property)`
   const sm = scrubMatch.get(p.ref)
   if (sm) { mails = `${sm.mail} (January list match)`; onTitle = sm.title || onTitle }
   const letter = phone ? letterByPhone.get(phone) : null
@@ -186,7 +189,7 @@ for (const p of people) {
     mails = `${fmtRec(letter)} (the letter that got their call went here)`
     onTitle = letter.owner_name || onTitle; reachedByLetter = true
   }
-  const noOwnAddress = !mails || /property address only|^no |no address|no usable|address unsure|no confirmed address/i.test(mails)
+  const noOwnAddress = !mails || /NO MAILING ADDRESS|property address only|^no |no address|no usable|address unsure|no confirmed address/i.test(mails)
   const cands = !letter && noOwnAddress && phone ? candByPhone.get(phone) : null
   if (cands?.length) {
     notes.push(`Possible letters (never confirmed which one they got): ${cands.map(c => `${fmtRec(c)} → ${c.owner_name} about ${c.site_address}, ${c.site_city}`).join(" · ")}.`)
@@ -297,6 +300,7 @@ const tagCount = {}
 for (const r of rows) for (const t of r.tags) tagCount[t] = (tagCount[t] || 0) + 1
 console.log("tags:", tagCount)
 console.log("address source:", rows.reduce((m, r) => { const k = /letter that got/.test(r.mails_to || "") ? "letter" : /January list/.test(r.mails_to || "") ? "january" : /found 12-6/.test(r.mails_to || "") ? "12-6" : "other"; m[k] = (m[k] || 0) + 1; return m }, {}), "· pick the address:", rows.filter(r => r.tags.includes("Pick the address")).length)
+console.log("NO MAILING ADDRESS (property only):", rows.filter(r => /^NO MAILING ADDRESS/.test(r.mails_to || "")).map(r => `#${r.num}`).join(" "))
 console.log("with phone:", rows.filter(r => r.phone).length, "· email only:", rows.filter(r => !r.phone && r.email).length, "· no mailing address:", rows.filter(r => !r.mails_to || /^no (usable )?address/i.test(r.mails_to)).length)
 if (!APPLY && !OUT) for (const r of rows.slice(0, 3)) console.log(JSON.stringify({ ...r, name: "…" }))
 if (OUT) { fs.writeFileSync(OUT, JSON.stringify({ rows }, null, 1)); console.log(`wrote ${OUT}`) }
