@@ -221,7 +221,7 @@ describe("summarizeScans", () => {
     expect(s.links).toEqual([{ href: "/reviews", text: "Reviews", at: "2027-01-11T18:03:00Z" }])
     expect(s.total_seconds).toBe(110)
     expect(s.location).toBe("Sampletown, CA")
-    expect(s.heat).toBe("Scanned 3 times over 9 days, on 2 devices, watched the whole video, wants to hear back in 1 year, looked at 1 other page, never called")
+    expect(s.heat).toBe("Scanned 3 times over 9 days, on 2 devices, watched the whole video, wants to hear back in 1 year or more, looked at 1 other page, never called")
   })
   it("reads like the brief's example", () => {
     const s = summarizeScans([
@@ -238,7 +238,7 @@ describe("summarizeScans", () => {
   })
   it("timeline: newest first, plain words, bookkeeping left out", () => {
     const t = scanTimeline(events)
-    expect(t[0].text).toBe("Asked to hear back in 1 year")
+    expect(t[0].text).toBe("Asked to hear back in 1 year or more")
     expect(t[0].when).toBe("Jan 20, 2027, 11:01 AM")
     expect(t.some(x => /time|scroll/i.test(x.text))).toBe(false)
     expect(t.find(x => x.text.startsWith("Looked at"))?.text).toBe("Looked at the about page on the website")

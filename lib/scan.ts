@@ -554,7 +554,7 @@ export function escHtml(s: string): string {
 }
 
 const OPTION_WORDS: Record<string, string> = { number: "asked for a number", curious: "said they're just curious" }
-const CHECKBACK_WORDS: Record<string, string> = { "6m": "6 months", "1y": "1 year", "2y": "2 years" }
+const CHECKBACK_WORDS: Record<string, string> = { "3m": "3 months", "6m": "6 months", "1y": "1 year or more", "2y": "2 years" }
 
 /** The building as printed: "123 Main St, San Jose · 4 units". */
 export function buildingLine(r: Pick<ScanRecord, "site_address" | "site_city" | "units">): string {
