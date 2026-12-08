@@ -34,12 +34,33 @@ interface Row {
   why: string | null
   decision: Pick | null
   master?: { property: string; mails_to: string; owner: string | null; added_by_us: boolean }[]
+  presort?: "cut" | "warm" | "call" | null
+  presort_why?: string | null
+  last_talk?: string | null
+}
+
+// Three-pile pre-sort (12-7, scripts/warm-owner-presort.mjs): Suggested cut /
+// Suggested warm / Your call. "Warm" also needs a real conversation within the
+// months setting; older ones fall to Your call. Suggestions only.
+type Pile = "cut" | "warm" | "call"
+const PILES: { key: Pile; label: string; ok: Pick; blurb: string }[] = [
+  { key: "call", label: "Your call", ok: "cold", blurb: "Mixed or thin signals. Suggested Cold (no warm letter; the regular letter only if the building is on the January multifamily list)." },
+  { key: "warm", label: "Suggested warm", ok: "warm", blurb: "Still the owner, mailing address confirmed, card not dead, and a real conversation within the cutoff." },
+  { key: "cut", label: "Suggested cut", ok: "cut", blurb: "Card marked dead / junk / do-not-contact, sold after they called, listed, property outside our three counties, or nothing to mail to." },
+]
+const MONTHS = [6, 12, 18, 24, 36]
+function pileOf(r: Row, cutoff: string): { pile: Pile; why: string } | null {
+  if (!r.presort) return null
+  if (r.presort === "warm" && !(r.last_talk && r.last_talk >= cutoff))
+    return { pile: "call", why: `Cold unless you say otherwise: last real conversation ${r.last_talk ?? "unknown"}, older than the cutoff.` }
+  return { pile: r.presort, why: r.presort_why ?? "" }
 }
 
 // Tags that mean "look at this one before the rebuild" (night audit 12-7 + his 12-6 calls).
 const CHECK_TAGS = new Set(["Pick the address", "Also in the big list", "Open question", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
-type View = "nomail" | "check" | Section | "all"
+type View = Pile | "nomail" | "check" | Section | "all"
 const VIEWS: { key: View; label: string; blurb: string }[] = [
+  ...PILES.map(p => ({ key: p.key as View, label: p.label, blurb: p.blurb })),
   { key: "nomail", label: "No mailing address", blurb: "Warm owners we have no mailing address for (12-7). Four were just found on the master list (marked in the Why line). Each row has my recommendation; tap your pick." },
   { key: "check", label: "Check these", blurb: "Owners you took off (or kept) on 12-6 because the title showed another name, and from last night's audit: warm people who also have a big-list letter, owners taken off warm on 12-6 who got no letter at all, groups that look wrong, Ron, and the two suite-mates of #93." },
   { key: "vip", label: "VIP", blurb: "The VIP letters, written one at a time." },
@@ -73,7 +94,12 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
   const [preview, setPreview] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [view, setView] = useState<View>("nomail")
+  const [view, setView] = useState<View>("call")
+  const [months, setMonthsState] = useState(18)
+  useEffect(() => { try { const m = Number(localStorage.getItem("warmOwnersMonths")); if (MONTHS.includes(m)) setMonthsState(m) } catch {} }, [])
+  const setMonths = (m: number) => { setMonthsState(m); try { localStorage.setItem("warmOwnersMonths", String(m)) } catch {} }
+  const cutoff = useMemo(() => new Date(Date.now() - months * 30.44 * 864e5).toISOString().slice(0, 10), [months])
+  const [bulkBusy, setBulkBusy] = useState(false)
   const [onlyOpen, setOnlyOpen] = useState(false)
   const [query, setQuery] = useState("")
 
@@ -111,13 +137,33 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
     }
   }
 
+  async function okAll(pile: (typeof PILES)[number]) {
+    const refs = rows.filter(r => !r.decision && pileOf(r, cutoff)?.pile === pile.key).map(r => r.ref)
+    if (!refs.length) return
+    if (!window.confirm(`Mark all ${refs.length} in "${pile.label}" as ${PICK_LABEL[pile.ok]}? Rows you already picked stay as they are.`)) return
+    setBulkBusy(true)
+    try {
+      const res = await fetch("/api/crms/warm-owners", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refs, decision: pile.ok }) })
+      const j = await res.json()
+      if (!res.ok) throw new Error()
+      const done = new Set<string>(j.refs ?? [])
+      setRows(rs => rs.map(r => (done.has(r.ref) ? { ...r, decision: pile.ok } : r)))
+      onToast(`${done.size} marked ${PICK_LABEL[pile.ok]}.`)
+    } catch {
+      onToast("Didn't save. Try again.")
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
   const inView = (r: Row, v: View) =>
+    v === "call" || v === "warm" || v === "cut" ? !r.decision && pileOf(r, cutoff)?.pile === v :
     v === "all" ? true : v === "nomail" ? r.tags.includes("No mailing address") : v === "check" ? r.tags.some(t => CHECK_TAGS.has(t)) : r.section === v
   const counts = useMemo(() => {
     const c = {} as Record<View, number>
     for (const v of VIEWS) c[v.key] = rows.filter(r => inView(r, v.key)).length
     return c
-  }, [rows])
+  }, [rows, cutoff])
   const picked = useMemo(() => {
     const p: Record<Pick, number> = { cut: 0, cold: 0, warm: 0, vip: 0 }
     for (const r of rows) if (r.decision) p[r.decision]++
@@ -136,7 +182,7 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
       if (onlyOpen && r.decision) return false
       return true
     })
-  }, [rows, view, onlyOpen, query])
+  }, [rows, view, onlyOpen, query, cutoff])
 
   if (loading) return <div className="flex items-center gap-2 text-sm text-zinc-500 py-8"><Loader2 className="w-4 h-4 animate-spin" />Loading…</div>
   if (error) return <p className="text-sm text-red-400 py-8">{error}</p>
@@ -153,7 +199,7 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
         <span className="text-red-300">Cut</span> = nothing goes to them ·{" "}
         <span className="text-sky-300">Cold</span> = the regular big-list letter ·{" "}
         <span className="text-emerald-300">Warm</span> = a warm letter ·{" "}
-        <span className="text-amber-300">VIP</span> = written one at a time. Dashed button = the 12-6 plan. Tap a name to open the card.
+        <span className="text-amber-300">VIP</span> = written one at a time. Dashed button = my suggestion. Tap a name to open the card.
       </p>
 
       <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -163,8 +209,32 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
         ))}
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {PILES.map(p => (
+          <div key={p.key} className={`rounded border px-3 py-2 space-y-1.5 ${view === p.key && !query ? "border-zinc-500 bg-zinc-800/60" : "border-zinc-800"}`}>
+            <button onClick={() => { setView(p.key); setQuery("") }} className="text-left w-full">
+              <div className="text-sm text-zinc-100 font-medium">{p.label} <span className="text-zinc-400">{counts[p.key]}</span></div>
+              <div className="text-[11px] text-zinc-500">not picked yet</div>
+            </button>
+            <button
+              disabled={bulkBusy || preview || !counts[p.key]}
+              onClick={() => okAll(p)}
+              className={`text-xs px-2.5 py-1 rounded border disabled:opacity-40 ${PICK_ON[p.ok]}`}
+            >
+              OK all as {PICK_LABEL[p.ok]}
+            </button>
+          </div>
+        ))}
+      </div>
+      <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+        Warm needs a real conversation within
+        <select value={months} onChange={e => setMonths(Number(e.target.value))} className="bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-zinc-200">
+          {MONTHS.map(m => <option key={m} value={m}>{m} months</option>)}
+        </select>
+      </label>
+
       <div className="flex flex-wrap gap-1.5">
-        {VIEWS.map(v => (
+        {VIEWS.filter(v => !PILES.some(p => p.key === v.key)).map(v => (
           <button
             key={v.key}
             onClick={() => { setView(v.key); setQuery("") }}
@@ -196,6 +266,8 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
       <div className="divide-y divide-zinc-800 border border-zinc-800 rounded">
         {shown.map(r => {
           const label = r.name || "(no name)"
+          const ps = pileOf(r, cutoff)
+          const sugg: Pick | null = ps ? PILES.find(p => p.key === ps.pile)!.ok : r.suggestion
           const cardHref = r.phone ? `/leads?phone=${encodeURIComponent(r.phone)}` : null
           return (
             <div key={r.ref} className="px-3 py-3 flex flex-col lg:flex-row lg:items-start gap-2">
@@ -225,7 +297,8 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
                   {r.on_title && <><span className="text-zinc-600"> · </span><span className="text-zinc-500">On title:</span> {r.on_title}</>}
                 </p>
                 {r.summary && <p className="text-xs text-zinc-200">{r.summary}</p>}
-                {r.why && <p className="text-xs text-sky-300/90"><span className="text-zinc-500">Why {r.suggestion ? PICK_LABEL[r.suggestion] : "no suggestion"}:</span> {r.why}</p>}
+                {ps && <p className="text-xs text-emerald-200/90"><span className="text-zinc-500">{PILES.find(p => p.key === ps.pile)!.label}:</span> {ps.why}</p>}
+                {r.why && <p className="text-[11px] text-zinc-500"><span>Earlier note:</span> {r.why}</p>}
                 {r.said && <p className="text-xs text-zinc-500 italic line-clamp-2">&ldquo;{r.said}&rdquo;</p>}
                 {r.question && <p className="text-xs text-amber-300/90"><span className="text-zinc-500">12-6 letter question:</span> {r.question}</p>}
                 {r.flag && <p className="text-xs text-amber-300/90"><span className="text-zinc-500">12-6 sheet check:</span> {r.flag}</p>}
@@ -234,7 +307,7 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
               <div className="flex gap-1.5 shrink-0">
                 {PICKS.map(p => {
                   const on = r.decision === p
-                  const cls = on ? PICK_ON[p] : !r.decision && r.suggestion === p ? PICK_SUGGESTED[p] : IDLE
+                  const cls = on ? PICK_ON[p] : !r.decision && sugg === p ? PICK_SUGGESTED[p] : IDLE
                   return (
                     <button
                       key={p}

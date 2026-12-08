@@ -10,6 +10,7 @@ import { getLeadsClient } from "@/lib/leads"
 //
 // GET  → every row.
 // POST { ref, decision: "cut" | "cold" | "warm" | "vip" | null }   his pick (null = undo)
+// POST { refs: [...], decision }   "OK all" on a pile — only rows he hasn't picked yet
 // Nothing here changes the mailing list: picks are recorded, then carried
 // into the January rebuild in a separate step.
 //
@@ -19,7 +20,7 @@ export const dynamic = "force-dynamic"
 export const revalidate = 0
 
 const PICKS = new Set(["cut", "cold", "warm", "vip"])
-const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, why, decision, decided_at, master_ids"
+const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, why, decision, decided_at, master_ids, presort, presort_why, last_talk"
 
 export async function GET() {
   try {
@@ -67,6 +68,22 @@ export async function POST(request: Request) {
   try { body = await request.json() } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }) }
   const ref = typeof body.ref === "string" ? body.ref : ""
   const decision = body.decision === null ? null : String(body.decision ?? "")
+  if (Array.isArray(body.refs)) {
+    const refs = body.refs.filter((r): r is string => typeof r === "string").slice(0, 500)
+    if (!refs.length || !decision || !PICKS.has(decision)) return NextResponse.json({ error: "Bad request" }, { status: 400 })
+    try {
+      const now = new Date().toISOString()
+      // Never overwrite a pick he already made: only rows with no decision.
+      const { data, error } = await getLeadsClient().from("warm_owner_review")
+        .update({ decision, decided_at: now, updated_at: now })
+        .in("ref", refs).is("decision", null).select("ref")
+      if (error) throw error
+      return NextResponse.json({ ok: true, refs: (data ?? []).map(r => r.ref) })
+    } catch (err) {
+      console.error("crms/warm-owners POST bulk error:", err)
+      return NextResponse.json({ error: "Could not save." }, { status: 500 })
+    }
+  }
   if (!ref || (decision !== null && !PICKS.has(decision))) return NextResponse.json({ error: "Bad request" }, { status: 400 })
   try {
     const now = new Date().toISOString()
