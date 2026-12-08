@@ -79,12 +79,12 @@ export async function appendCallNote(relationshipId: string, note: string): Prom
   return !error
 }
 
-async function summarizeRelationshipCall(name: string, category: string | null, transcript: string, kind: RelationshipCallKind = "outbound", line: CallLine = "office"): Promise<string | null> {
+async function summarizeRelationshipCall(name: string, category: string | null, transcript: string, kind: RelationshipCallKind = "outbound", line: CallLine = "office", judged: string | null = null): Promise<string | null> {
   if (!hasLlmKey()) return null
-  const who = category ? `${name} (${category})` : name
+  const who = (category ? `${name} (${category})` : name) + (judged ? ` — ${judged}` : "")
   const lineDesc = line === "agents"
     ? `Ryan LaRocca's agents line — the number in his buyer-outreach emails to real estate agents (Ryan is a real estate investor, LRG Homes, buying single-family and 2-15 unit multifamily in the Bay Area). The caller is almost certainly a real estate agent responding to that email, often with a listing or a question about his buy box, not a seller lead`
-    : `Ryan LaRocca's office line (Ryan is a real estate investor, LRG Homes). The caller is someone in his network or someone who has his business card — an agent, vendor, inspector, property manager, investor or friend, not a lead`
+    : `Ryan LaRocca's business card line (Ryan is a real estate investor, LRG Homes). The caller can be anyone with his card: an agent, vendor, investor or friend, or a company handling his personal affairs (his attorney, doctor, insurer, bank). Take the caller as who they say they are; never call a call a scam or spam when Ryan is holding a real conversation`
   const what =
     kind === "voicemail"
       ? `a voicemail ${who} left on ${lineDesc}`
@@ -108,29 +108,56 @@ TRANSCRIPT:
   }
 }
 
-// For a contact we only know by phone number (created by the office-line
-// resolver), pull the caller's name + best-fit category out of what they
-// said. Null when they never identified themselves. Never overwrites a
-// real name — the caller checks isPlaceholderName first.
-async function identifyCallerFromTranscript(transcript: string): Promise<{ name: string | null; category: string | null }> {
-  if (!hasLlmKey()) return { name: null, category: null }
-  const prompt = `Someone called Ryan LaRocca's real-estate office line. From the transcript below, extract the caller's name and which of these categories fits them best: Agent (real estate agent/broker), Vendor (inspector, contractor, lender, title, any service provider), PM (property manager), Investor, PrivateMoney (private lender), Personal (friend/family). Ryan LaRocca is the person being called — never return his name.
+// The call judge (2026-12-08). Reads the WHOLE transcript and says who was
+// on the line and whether the call is Ryan's private business. The old
+// first-4000-chars name grab missed a caller who was only named mid-call,
+// and the summary, told every caller is "in his real-estate network",
+// labelled a long, real conversation a scam and wrote personal details
+// onto a contact card.
+//   - name/company/category: used only to fill a placeholder card.
+//   - private: the call is about Ryan's own personal affairs (his lawyer,
+//     doctor, insurer, bank, taxes, family). The card and touch get one
+//     neutral line; the full summary goes to Telegram only.
+//   - junk: a robocall / cold sales pitch Ryan didn't engage with. Never set
+//     when Ryan holds a real back-and-forth conversation.
+export type CallVerdict = { name: string | null; company: string | null; category: string | null; who: string | null; private: boolean; junk: boolean }
 
-Reply with ONLY a JSON object: {"name": "<first and last name as spoken, or null>", "category": "<one of Agent|Vendor|PM|Investor|PrivateMoney|Personal, or null>"}. Use null when the transcript doesn't say.
+export async function judgeCall(transcript: string): Promise<CallVerdict> {
+  const none: CallVerdict = { name: null, company: null, category: null, who: null, private: false, junk: false }
+  if (!hasLlmKey()) return none
+  const prompt = `You are judging a phone call recorded on Ryan LaRocca's business line. Ryan is a real estate investor (LRG Homes) in San Jose, but ANYONE can call this number: agents, vendors, investors, friends, and also companies that handle his personal life (his own attorney, doctor, insurance, bank, accountant, government offices). Read the whole transcript and decide who the other person is.
+
+Rules:
+- Ryan LaRocca is never the caller; never return his name.
+- If Ryan is having a real back-and-forth conversation (asking questions, discussing details), the call is legitimate. junk is true ONLY for an automated robocall or an unsolicited sales pitch Ryan clearly didn't engage with.
+- private is true when the call is about Ryan's OWN personal matters (his lawsuit or legal case, health or medical, personal insurance, personal finances or taxes, family). A real-estate deal, an agent, a contractor or a property is NOT private.
+- The person may only be named by Ryan ("Is this Dave?") or mid-call; use the full transcript. Use their company if they say it or it's clear (e.g. "my bosses at the firm", a law firm, a clinic).
+
+Categories: Agent (real estate agent/broker), Vendor (any service provider: contractor, lender, title, inspector, attorney, doctor, insurance, bank), PM (property manager), Investor, PrivateMoney (private lender), Personal (friend/family).
+
+Reply with ONLY a JSON object:
+{"name": "<their first and last name as spoken, or first name only, or null>", "company": "<their company/firm, or null>", "category": "<Agent|Vendor|PM|Investor|PrivateMoney|Personal or null>", "who": "<one short phrase, e.g. 'Ryan's own attorney on a personal matter' or 'listing agent for 123 Main St'>", "private": true|false, "junk": true|false}
 
 TRANSCRIPT:
-"${transcript.slice(0, 4000)}"`
+"${transcript.slice(0, 30000)}"`
   try {
-    const out = await completeText({ model: SONNET, prompt, maxTokens: 120, thinking: false, tag: "[crms/call identify]" })
+    const out = await completeText({ model: SONNET, prompt, maxTokens: 300, thinking: false, tag: "[crms/call judge]" })
     const m = out.text?.match(/\{[\s\S]*\}/)
-    if (!m) return { name: null, category: null }
-    const j = JSON.parse(m[0]) as { name?: unknown; category?: unknown }
-    const name = typeof j.name === "string" && j.name.trim().length >= 2 && !/laroc/i.test(j.name) ? j.name.trim().slice(0, 80) : null
-    const category = typeof j.category === "string" && isValidCategory(j.category) ? j.category : null
-    return { name, category }
+    if (!m) return none
+    const j = JSON.parse(m[0]) as Record<string, unknown>
+    const str = (v: unknown, max: number) => (typeof v === "string" && v.trim().length >= 2 ? v.trim().slice(0, max) : null)
+    const name = str(j.name, 80)
+    return {
+      name: name && !/laroc/i.test(name) ? name : null,
+      company: str(j.company, 80),
+      category: typeof j.category === "string" && isValidCategory(j.category) ? j.category : null,
+      who: str(j.who, 140),
+      private: j.private === true,
+      junk: j.junk === true,
+    }
   } catch (e) {
-    console.warn("[crms/call] identify failed:", e instanceof Error ? e.message : String(e))
-    return { name: null, category: null }
+    console.warn("[crms/call] judge failed:", e instanceof Error ? e.message : String(e))
+    return none
   }
 }
 
@@ -246,15 +273,17 @@ export async function processRelationshipRecording(args: {
       return
     }
 
-    // Office-line contact we only know by number: let the transcript name
-    // them. Only a placeholder name is ever replaced; category only moves
-    // off the default when the caller said what they do.
+    // The call judge: who was it, and is it Ryan's private business? Runs
+    // on every call (one model call). A placeholder card (known only by
+    // number) gets its name/category from it; a private call keeps its
+    // details off the card and the touch (Telegram + recording only).
+    const verdict = await judgeCall(transcript)
     let identified = ""
     if (kind !== "outbound" && phone && isPlaceholderName(name, phone)) {
-      const who = await identifyCallerFromTranscript(transcript)
       const patch: Record<string, string> = {}
-      if (who.name) { patch.name = who.name; name = who.name }
-      if (who.category && who.category !== category) { patch.category = who.category; category = who.category }
+      const newName = verdict.name ? (verdict.company ? `${verdict.name} (${verdict.company})` : verdict.name) : null
+      if (newName) { patch.name = newName.slice(0, 120); name = patch.name }
+      if (verdict.category && verdict.category !== category) { patch.category = verdict.category; category = verdict.category }
       if (Object.keys(patch).length > 0) {
         const { error } = await sb.from("relationships").update(patch).eq("id", relationshipId)
         if (error) console.error("[crms/call] identify update failed:", error.message)
@@ -264,25 +293,30 @@ export async function processRelationshipRecording(args: {
       }
     }
 
-    const summary = (await summarizeRelationshipCall(name, category, transcript, kind, line)) ?? transcript.slice(0, 600)
+    const summary = (await summarizeRelationshipCall(name, category, transcript, kind, line, verdict.who)) ?? transcript.slice(0, 600)
+    const isPrivate = verdict.private
+    const cardLine = isPrivate
+      ? `${kind === "voicemail" ? "Voicemail" : "Call"}${verdict.who ? ` — ${verdict.who}` : ""}. Private matter; details are in the Telegram alert and the recording.`
+      : summary
 
     const { error: touchErr } = await sb
       .from("relationship_touches")
-      .update({ transcript, message: summary, ...(kind === "outbound" ? { action: "sent" } : {}) })
+      .update({ transcript, message: cardLine, ...(kind === "outbound" ? { action: "sent" } : {}) })
       .eq("id", touchId)
     if (touchErr) console.error("[crms/call] touch update failed:", touchErr.message)
 
-    const noted = await appendCallNote(relationshipId, kind === "voicemail" ? `Voicemail: ${summary}` : summary)
+    const noted = await appendCallNote(relationshipId, kind === "voicemail" && !isPrivate ? `Voicemail: ${cardLine}` : cardLine)
     if (!noted) await alert(`⚠️ ${label} ${name}: summary saved on the touch but the notes append failed.`)
 
     const icon = kind === "voicemail" ? "📨" : "📞"
-    await alert(`${icon} ${label} ${name}${recordingDurationSec ? ` (${Math.max(1, Math.round(recordingDurationSec / 60))} min)` : ""}\n\n${summary}${identified}`)
-    await mirror(summary)
+    const tag = isPrivate ? "🔒 " : verdict.junk ? "🗑 " : ""
+    await alert(`${icon} ${tag}${label} ${name}${recordingDurationSec ? ` (${Math.max(1, Math.round(recordingDurationSec / 60))} min)` : ""}${verdict.who ? `\n${verdict.who}` : ""}\n\n${summary}${identified}${isPrivate ? "\n\n🔒 Private: kept off the contact card." : ""}`)
+    await mirror(cardLine)
 
     // Sales Coach rating (lib/coach/rate) for the calls Ryan was on. Posts
     // to the Marketing bot and stores coach_rating on the touch. Personal
     // contacts and short calls are skipped inside. Never throws.
-    if (kind !== "voicemail") {
+    if (kind !== "voicemail" && !isPrivate && !verdict.junk) {
       const { rateRelationshipCall } = await import("@/lib/coach/rate")
       await rateRelationshipCall({ touchId, relationshipId, kind, transcript, separated, talkRatio, durationSec: recordingDurationSec })
     }
