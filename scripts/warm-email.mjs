@@ -269,6 +269,25 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
   return { sent, skipped, note: null }
 }
 
+// ── canary (Ryan 2026-12-08: "keep a close eye on both emails") ─────────────
+// The cold engine's daily canary only rides on cold sends, and offers no
+// longer sends cold. This mirrors one of today's real warm emails (greeting
+// swapped to Ryan, same MIME + header image) into the judge inbox so the
+// engine's judge pass reads where the warm email lands, like it does for buys.
+/** Sends the canary copy of today's newest warm email to `to` under `tag` (e.g. "[C38 offers]"). Returns { subject } or null when no warm email went out today. */
+export async function sendWarmCanary({ to, tag, dryRun = false }) {
+  const today = laDay()
+  const { data: sample, error } = await sb().from("warm_emails").select("round, subject, body").eq("status", "sent").gte("sent_at", new Date(`${today}T00:00:00-08:00`).toISOString()).order("sent_at", { ascending: false }).limit(1).maybeSingle()
+  if (error) throw new Error(`warm canary sample: ${error.message}`)
+  if (!sample?.body) return null
+  const subject = `${tag} ${sample.subject}`
+  const body = sample.body.replace(/^(Hi|Hey|Hello) [^\n,]*,/, "Hi Ryan,")
+  if (dryRun) return { subject, dry: true }
+  const gmail = await gmailClientFor(WARM_FROM)
+  await gmail.users.messages.send({ userId: "me", requestBody: { raw: b64url(buildMime({ to, subject, body, header: ROUNDS[sample.round]?.header })) } })
+  return { subject }
+}
+
 /** A reply to a warm email is matched by the sender's address on campaign_contacts
  * (lib/campaignInbox.ts) — make sure one exists. Paused + card C, so the cold
  * engine never picks it up (it also checks the card's lane). */

@@ -75,7 +75,7 @@ import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, descr
 import { fetchLaneIndex, laneOf } from "./campaign-lanes.mjs"
 import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
-import { runWarmEmailSend } from "./warm-email.mjs"
+import { runWarmEmailSend, sendWarmCanary, WARM_FROM } from "./warm-email.mjs"
 import { verifyMany, verifyAction, isDraftEligible, unknownTwice, selectVerifyCandidates, summarizeVerification, summaryLine, isSandboxKey, VerifierAuthError, VERIFIER_ENV, VERIFY_DAILY_MAX_DEFAULT } from "./campaign-verify.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -1623,6 +1623,9 @@ async function senderMetricsRange(startIso, endIso) {
   return out
 }
 
+// The warm email's sender, judged like a cold sender (label = subject tag).
+const WARM_CANARY = { email: WARM_FROM, label: "offers" }
+
 async function canaryPass() {
   const to = process.env.CAMPAIGN_CANARY_TO
   if (!to || dryRun) return
@@ -1665,6 +1668,21 @@ async function canaryPass() {
     }))
     log(`canary C${n} from ${s.email} → ${to}`)
   }
+  // Warm email (offers) canary — 2026-12-08. Offers sends no cold mail since
+  // the 3-tier rebuild, so the loop above never covers it; ride along with a
+  // real warm send day instead, mirroring one of today's warm emails.
+  if (!doneToday[WARM_CANARY.email]) {
+    const n = Object.values(st).filter((d) => (typeof d?.canary === "object" ? d.canary?.[WARM_CANARY.email] : false)).length + 1
+    const out = await sendWarmCanary({ to, tag: `[C${n} ${WARM_CANARY.label}]` })
+    if (out) {
+      bumpHealthCounter("canary_sent", 1)
+      patchHealthDay(day, (cur) => ({
+        canary: { ...(typeof cur.canary === "object" && cur.canary ? cur.canary : {}), [WARM_CANARY.email]: `C${n}` },
+        canary_at: { ...(cur.canary_at || {}), [WARM_CANARY.email]: new Date().toISOString() },
+      }))
+      log(`canary C${n} from ${WARM_CANARY.email} (warm email) → ${to}`)
+    }
+  }
 }
 
 // ---------- JUDGE pass (2026-10-13) ----------
@@ -1701,7 +1719,9 @@ async function judgePass() {
   const sentAt = today.canary_at || {}
   const judged = { ...(today.canary_judged || {}) }
   const missing = { ...(today.canary_judge_missing || {}) }
-  const withCanary = SENDERS.filter((s) => canaries[s.email])
+  // Cold senders + the warm email's sender (offers), whichever sent a canary today.
+  const judgeable = SENDERS.some((s) => s.email === WARM_CANARY.email) ? SENDERS : [...SENDERS, WARM_CANARY]
+  const withCanary = judgeable.filter((s) => canaries[s.email])
   if (!withCanary.length) { log("judge: no canary recorded today — nothing to judge"); return }
   const afterHours = laHourNow() >= JUDGE_ALERT_HOUR
   const results = [] // { s, code, verdict, by } for the Telegram summary
