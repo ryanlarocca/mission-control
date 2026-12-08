@@ -52,9 +52,11 @@ const found59 = JSON.parse(read("data/warm-2026-12-06/found59.json"))
 const LEAVE_OFF = new Set([40])                 // 12-7: "just delete" him — off both lists, not on the page
 const DROPPED_12_6 = new Set([4, 6])            // 12-6: dropped from warm (no address of their own)
 const MAIL_TO_PROPERTY = new Set([105, 118, 123]) // 12-6: their own home → mail the property
-// 12-6, "owner on title is someone else" (15 checked): removed from warm / kept.
-const REMOVED_12_6 = new Set([9, 47, 51, 66, 71, 73, 91, 108, 112, 113])
-const KEPT_12_6 = new Set([29, 75, 79, 86, 97])
+// Rule A (Ryan, 12-7): a caller's name not matching the title is NEVER a reason
+// to flag, cut or cold them — if they responded, they're warm. The 12-6 "not on
+// title" removals are undone; the title owner shows as plain info (on_title).
+// Where the county shows a recent sale, say so as info only.
+const SOLD_INFO = new Map([[47, "08/05/2025"], [51, "07/23/2026"], [91, "08/20/2026"], [108, "03/19/2026"]])
 
 // ── Mailing addresses found 12-6 (both tables in ADDRESS_FINDS): # → { mail, title }
 const found = new Map()
@@ -81,7 +83,7 @@ for (const [who, id, detail] of findings.open || [])
 for (const [who, id, detail] of findings.taken_off_warm_12_6_but_never_put_back_in_big_list || []) {
   const n = numOf(who)
   if (/listed for sale/i.test(detail)) add(n, "Listed for sale", id, `Big-list letter ${id}: ${detail}`)
-  else add(n, "Taken off warm 12-6", id, `You took this one off warm on 12-6 (owner on title is someone else). Its big-list letter ${id} (${detail}) was pulled on 12-2 and never put back, so today nobody there gets a letter.`)
+  // Title-only removals are no longer a flag (Rule A, 12-7).
 }
 
 // ── One-line history from facts.json
@@ -213,13 +215,7 @@ for (const p of people) {
     if (num === 6 && reachedByLetter) { suggestion = "warm"; why = "You dropped him on 12-6 for no address. The letter that got his call went to this address, and he's on title (you checked), so it reaches him." }
     else { suggestion = "cut"; why = "You dropped this one on 12-6." }
   }
-  if (REMOVED_12_6.has(num)) {
-    suggestion = a?.tags.has("Taken off warm 12-6") ? "cold" : "cut"
-    why = `You took this one off warm on 12-6: the owner on title is someone else${onTitle ? ` (${onTitle})` : ""}.` +
-      (suggestion === "cold" ? " Its big-list letter goes back in." : "")
-    tags.add("Not on title?")
-  }
-  if (KEPT_12_6.has(num)) { suggestion = "warm"; why = `You kept this one on 12-6 although the title shows ${onTitle || "another name"}.`; tags.add("Not on title?") }
+  if (SOLD_INFO.has(num)) why = `County shows sold on ${SOLD_INFO.get(num)}${onTitle ? ` (now ${onTitle})` : ""}. They responded, so suggested warm — your call.`
   if (a?.tags.has("Listed for sale")) { suggestion = "cut"; why = "Listed for sale." }
   if (p.off && p.flag) tags.add("Group looks wrong")
   if (!p.off && p.status === "RED") tags.add("Don't mail as is")

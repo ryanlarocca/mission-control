@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic"
 export const revalidate = 0
 
 const PICKS = new Set(["cut", "cold", "warm", "vip"])
-const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, why, decision, decided_at"
+const COLS = "ref, num, name, section, phone, email, property, mails_to, on_title, summary, said, question, flag, note, tags, big_list_ids, group_name, status, suggestion, why, decision, decided_at, master_ids"
 
 export async function GET() {
   try {
@@ -34,7 +34,28 @@ export async function GET() {
       }
       throw error
     }
-    return NextResponse.json({ rows: data ?? [] })
+    // Mailing addresses come from the master list (2026-12-07): each row's
+    // master_ids → those rows' mailing address, read live.
+    const rows = (data ?? []) as unknown as (Record<string, unknown> & { master_ids?: string[] | null })[]
+    const ids = Array.from(new Set(rows.flatMap(r => r.master_ids ?? [])))
+    const master = new Map<string, Record<string, string | null>>()
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data: m } = await sb.from("master_list")
+        .select("id, site_address, site_address_city, full_mail_address, mail_address_city, mail_address_state, mail_address_zip, owner_name, source")
+        .in("id", ids.slice(i, i + 200))
+      for (const r of (m ?? []) as Record<string, string | null>[]) master.set(String(r.id), r)
+    }
+    return NextResponse.json({
+      rows: rows.map(({ master_ids, ...r }) => ({
+        ...r,
+        master: (master_ids ?? []).map(id => master.get(id)).filter(Boolean).map(m => ({
+          property: [m!.site_address, m!.site_address_city].filter(Boolean).join(", "),
+          mails_to: [m!.full_mail_address, [m!.mail_address_city, m!.mail_address_state, m!.mail_address_zip].filter(Boolean).join(" ")].filter(Boolean).join(", "),
+          owner: m!.owner_name,
+          added_by_us: String(m!.source ?? "").startsWith("added-by-us"),
+        })),
+      })),
+    })
   } catch (err) {
     console.error("crms/warm-owners GET error:", err)
     return NextResponse.json({ error: "Could not load the warm owners." }, { status: 500 })

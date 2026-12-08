@@ -33,12 +33,14 @@ interface Row {
   suggestion: Pick | null
   why: string | null
   decision: Pick | null
+  master?: { property: string; mails_to: string; owner: string | null; added_by_us: boolean }[]
 }
 
 // Tags that mean "look at this one before the rebuild" (night audit 12-7 + his 12-6 calls).
-const CHECK_TAGS = new Set(["Pick the address", "Not on title?", "Also in the big list", "Open question", "Taken off warm 12-6", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
-type View = "check" | Section | "all"
+const CHECK_TAGS = new Set(["Pick the address", "Also in the big list", "Open question", "Group looks wrong", "Suite-mate of #93", "Listed for sale", "Dropped 12-6"])
+type View = "nomail" | "check" | Section | "all"
 const VIEWS: { key: View; label: string; blurb: string }[] = [
+  { key: "nomail", label: "No mailing address", blurb: "Warm owners we have no mailing address for (12-7). Four were just found on the master list (marked in the Why line). Each row has my recommendation; tap your pick." },
   { key: "check", label: "Check these", blurb: "Owners you took off (or kept) on 12-6 because the title showed another name, and from last night's audit: warm people who also have a big-list letter, owners taken off warm on 12-6 who got no letter at all, groups that look wrong, Ron, and the two suite-mates of #93." },
   { key: "vip", label: "VIP", blurb: "The VIP letters, written one at a time." },
   { key: "regular", label: "Warm letter", blurb: "On the 12-6 plan for a warm letter." },
@@ -63,7 +65,7 @@ const PICK_SUGGESTED: Record<Pick, string> = {
 const IDLE = "border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
 const TAG_STYLE = (t: string) =>
   CHECK_TAGS.has(t) ? "border-amber-500/40 text-amber-300" :
-  t === "Don't mail as is" ? "border-red-500/30 text-red-300/80" :
+  t === "Don't mail as is" || t === "No mailing address" ? "border-red-500/30 text-red-300/80" :
   "border-zinc-700 text-zinc-400"
 
 export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void }) {
@@ -71,7 +73,7 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
   const [preview, setPreview] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [view, setView] = useState<View>("check")
+  const [view, setView] = useState<View>("nomail")
   const [onlyOpen, setOnlyOpen] = useState(false)
   const [query, setQuery] = useState("")
 
@@ -110,7 +112,7 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
   }
 
   const inView = (r: Row, v: View) =>
-    v === "all" ? true : v === "check" ? r.tags.some(t => CHECK_TAGS.has(t)) : r.section === v
+    v === "all" ? true : v === "nomail" ? r.tags.includes("No mailing address") : v === "check" ? r.tags.some(t => CHECK_TAGS.has(t)) : r.section === v
   const counts = useMemo(() => {
     const c = {} as Record<View, number>
     for (const v of VIEWS) c[v.key] = rows.filter(r => inView(r, v.key)).length
@@ -216,7 +218,10 @@ export function WarmOwnerReview({ onToast }: { onToast: (msg: string) => void })
                 <p className="text-xs text-zinc-400">
                   <span className="text-zinc-500">Property:</span> {r.property || "?"}
                   <span className="text-zinc-600"> · </span>
-                  <span className="text-zinc-500">Mails to:</span> {r.mails_to || "no address on file"}
+                  <span className="text-zinc-500">Mails to:</span>{" "}
+                  {r.master && r.master.length
+                    ? Array.from(new Set(r.master.map(m => m.mails_to).filter(Boolean))).join(" · ") + " (master list)"
+                    : r.tags.includes("No mailing address") ? "no mailing address" : r.mails_to || "no address on file"}
                   {r.on_title && <><span className="text-zinc-600"> · </span><span className="text-zinc-500">On title:</span> {r.on_title}</>}
                 </p>
                 {r.summary && <p className="text-xs text-zinc-200">{r.summary}</p>}
