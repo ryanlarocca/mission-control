@@ -35,6 +35,7 @@ import {
 import {
   MailRecordPicker, fetchMailRecordsByIds, describeMailRecord, type MailRecordLite,
 } from "./MailRecordPicker"
+import MasterListSection from "./MasterListSection"
 
 type LeadType =
   | "call" | "voicemail" | "sms" | "form" | "email"
@@ -2986,6 +2987,9 @@ function LeadCard(p: LeadCardProps) {
             )}
             {mailError && <span className="text-red-300 basis-full">{mailError}</span>}
           </div>
+
+          {/* Master owner list (2026-12-07): the property's full county row. */}
+          {expanded && <MasterListSection leadId={group.mostRecentId} refreshKey={group.mailRecordId} />}
 
           {/* Letter QR scans (MF January 2027): its own block, filled automatically. */}
           {expanded && <LetterScansSection mailRecordId={group.mailRecordId} />}
