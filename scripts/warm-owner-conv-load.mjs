@@ -2,7 +2,8 @@
 /**
  * Load the conversation-review picks (helpers' out/shard*.json) into
  * warm_owner_conv_review — the separate "Conversation review" list
- * (2026-12-07). Never touches warm_owner_review or Ryan's picks.
+ * (2026-12-07). Never touches warm_owner_review or Ryan's picks, and skips
+ * rows locked as the final January list (locked_at set, 2026-12-08).
  *
  *   node scripts/warm-owner-conv-load.mjs <dir-with-out/>  [--apply]
  */
@@ -31,6 +32,10 @@ console.log({ rows: rows.length, unique: byRef.size, bad: bad.length, ...c, unsu
 if (APPLY) {
   const { createClient } = await import("@supabase/supabase-js")
   const sb = createClient(process.env.LRG_SUPABASE_URL, process.env.LRG_SUPABASE_SERVICE_KEY, { auth: { persistSession: false } })
+  const { data: locked, error: le } = await sb.from("warm_owner_conv_review").select("ref").not("locked_at", "is", null)
+  if (le) throw le
+  for (const { ref } of locked ?? []) byRef.delete(ref)
+  console.log(`skipping ${locked?.length ?? 0} locked rows`)
   const { error } = await sb.from("warm_owner_conv_review").upsert([...byRef.values()].map(r => ({ ...r, reviewed_at: new Date().toISOString() })), { onConflict: "ref" })
   if (error) throw error
   console.log(`loaded ${byRef.size}`)

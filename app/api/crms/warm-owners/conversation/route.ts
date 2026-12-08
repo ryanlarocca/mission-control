@@ -13,7 +13,7 @@ export async function GET() {
   try {
     const sb = getLeadsClient()
     const [{ data: conv, error: e1 }, { data: base, error: e2 }] = await Promise.all([
-      sb.from("warm_owner_conv_review").select("ref, num, pick, reason, quote, quote_src, unsure, needs_address"),
+      sb.from("warm_owner_conv_review").select("ref, num, pick, reason, quote, quote_src, unsure, needs_address, locked_at"),
       sb.from("warm_owner_review").select("ref, num, name, phone, email, property, mails_to, decision, presort, suggestion, master_ids, tags"),
     ])
     if (e1) throw e1

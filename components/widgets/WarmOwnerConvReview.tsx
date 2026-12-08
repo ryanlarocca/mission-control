@@ -24,6 +24,7 @@ interface Row {
   quote_src: string | null
   unsure: boolean
   needs_address: boolean
+  locked_at: string | null
   your_pick: Pick | null
   page_suggestion: string | null
 }
@@ -74,8 +75,14 @@ export function WarmOwnerConvReview() {
   if (error) return <p className="text-sm text-red-400 py-8">{error}</p>
   if (!rows.length) return <p className="text-sm text-zinc-500 py-8">The review hasn't been loaded yet.</p>
 
+  const locked = rows.filter(r => r.locked_at).length
   return (
     <div className="space-y-3">
+      {locked > 0 && (
+        <p className="text-xs rounded-md border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 px-3 py-2">
+          Locked: the {locked} VIP + Warm here are your final January 2027 warm list (12-7). They won&apos;t change unless you say so.
+        </p>
+      )}
       <p className="text-xs text-zinc-400">
         A separate list: a helper read each person&apos;s whole card (texts, calls, your notes, county data) and picked one. Suggestions only. Your picks on the Warm owners page are not changed. Tap a name to open the card.
       </p>
