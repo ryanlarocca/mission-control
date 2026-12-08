@@ -198,10 +198,14 @@ console.log(JSON.stringify(summary, null, 1))
 if (APPLY) {
   const now = new Date().toISOString()
   const note = (r, s) => (r.notes ? (r.notes.includes(s) ? r.notes : `${r.notes} · ${s}`) : s)
+  // --only-source <prefix>: write only rows of newly loaded lists (re-runs after
+  // a load must not redo earlier writes, e.g. the April-only rows Ryan released).
+  const ONLY = args.includes("--only-source") ? args[args.indexOf("--only-source") + 1] : null
   const writes = []
-  for (const r of hold) writes.push([r.id, { status: "hold", notes: note(r, "April-only row (area the Nov pull cut off) — not mailable until Ryan decides") }])
+  if (!ONLY) for (const r of hold) writes.push([r.id, { status: "hold", notes: note(r, "April-only row (area the Nov pull cut off) — not mailable until Ryan decides") }])
   for (const [id, h] of [...hits, ...spread]) {
     const r = byId.get(id)
+    if (ONLY && !String(r.source).startsWith(ONLY)) continue
     writes.push([id, { ...(h.lead ? { lead_id: h.lead } : {}), ...(h.last ? { talked_to_on: h.last } : {}), ...(h.dnc ? {} : { status: h.hot ? "hot" : "warm" }), notes: note(r, h.dnc ? `${h.why}; on our DNC list` : h.why) }])
   }
   for (let i = 0; i < writes.length; i += 25) {
