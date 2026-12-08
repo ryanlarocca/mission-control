@@ -10,6 +10,7 @@ import {
 } from "@/lib/today"
 import type { TodayPayload } from "@/lib/todayData"
 import { projectLine, recentlyTouched, type ProjectSummary } from "@/lib/projectsView"
+import { AutopilotReviewSheet } from "@/components/AutopilotReviewSheet"
 
 // Today (Mission Control 2.0 shell, 2026-11-10) — the landing page on every
 // device. Layout = the approved "Signal" mockup
@@ -274,6 +275,8 @@ export default function TodayPage() {
 // ── pieces ──────────────────────────────────────────────────────────────────
 
 function HealthPills({ today, fu }: { today: Source<TodayPayload>; fu: Source<FollowUpsLite> }) {
+  // The Autopilot label opens the review sheet (2026-12-08) instead of /health.
+  const [reviewOpen, setReviewOpen] = useState(false)
   const h = today.data?.health
   const nowMs = Date.now()
   const ago = (iso: string | null) => (iso ? `${Math.max(1, Math.round((nowMs - Date.parse(iso)) / 60_000))} min` : "no check-in")
@@ -307,20 +310,19 @@ function HealthPills({ today, fu }: { today: Source<TodayPayload>; fu: Source<Fo
 
   return (
     <div className="flex flex-wrap gap-1.5 md:justify-end md:shrink-0">
-      {pills.map(p => (
-        <Link
-          key={p.key}
-          href="/health"
-          className={cn(
-            "inline-flex items-center gap-[5px] font-num text-[11px] font-semibold px-2 py-[3px] rounded border bg-signal-card2 whitespace-nowrap hover:bg-signal-card transition-colors",
-            p.state === "ok" && "text-signal-accent border-signal-accent/35",
-            p.state === "warn" && "text-signal-warn border-[#5a4210]",
-            p.state === "unknown" && "text-signal-muted border-signal-border",
-          )}
-        >
-          {p.state === "ok" ? "✓" : p.state === "warn" ? "!" : "?"} {p.text}
-        </Link>
-      ))}
+      {pills.map(p => {
+        const cls = cn(
+          "inline-flex items-center gap-[5px] font-num text-[11px] font-semibold px-2 py-[3px] rounded border bg-signal-card2 whitespace-nowrap hover:bg-signal-card transition-colors",
+          p.state === "ok" && "text-signal-accent border-signal-accent/35",
+          p.state === "warn" && "text-signal-warn border-[#5a4210]",
+          p.state === "unknown" && "text-signal-muted border-signal-border",
+        )
+        const label = <>{p.state === "ok" ? "✓" : p.state === "warn" ? "!" : "?"} {p.text}</>
+        return p.key === "Autopilot"
+          ? <button key={p.key} type="button" onClick={() => setReviewOpen(true)} className={cls} title="See what autopilot sent">{label} ›</button>
+          : <Link key={p.key} href="/health" className={cls}>{label}</Link>
+      })}
+      {reviewOpen && <AutopilotReviewSheet onClose={() => setReviewOpen(false)} />}
     </div>
   )
 }
