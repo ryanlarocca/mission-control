@@ -20,6 +20,7 @@ import { CleanupMode } from "./CleanupMode"
 import { WarmTextRound } from "./WarmTextRound"
 import { WarmListSort } from "./WarmListSort"
 import { WarmOwnerReview } from "./WarmOwnerReview"
+import { WarmOwnerConvReview } from "./WarmOwnerConvReview"
 import { DealTracker } from "./DealTracker"
 import { ReplyPlanner } from "./ReplyPlanner"
 import { requestDraft, requestCoach, type Plan, type CoachTurn } from "@/lib/reply-client"
@@ -362,9 +363,12 @@ function CRMSTabInner() {
     if (new URLSearchParams(window.location.search).get("textround") === "1") setTextRoundOpen(true)
     if (new URLSearchParams(window.location.search).get("warmlist") === "1") setWarmListOpen(true)
     if (new URLSearchParams(window.location.search).get("warmowners") === "1") setWarmOwnersOpen(true)
+    if (new URLSearchParams(window.location.search).get("convreview") === "1") setConvReviewOpen(true)
   }, [])
   // Warm owner review (2026-12-07): January MF warm list → Cut / Cold / Warm / VIP. Link: ?warmowners=1
   const [warmOwnersOpen, setWarmOwnersOpen] = useState(false)
+  // Warm owners: conversation review (2026-12-07), a separate read-only list. Link: ?convreview=1
+  const [convReviewOpen, setConvReviewOpen] = useState(false)
   // Warm list sort (2026-12-07): mailbox-found agents → Warm / Cold / Cut. Link: ?warmlist=1
   const [warmListOpen, setWarmListOpen] = useState(false)
   const [mobileView, setMobileView]   = useState<"list" | "compose">("list")
@@ -1410,6 +1414,28 @@ function CRMSTabInner() {
     )
   }
 
+  // ── Conversation review (separate list) takes over the whole tab the same way.
+  if (convReviewOpen) {
+    return (
+      <div className="space-y-3">
+        <div className="flex items-center gap-3">
+          <div>
+            <p className="text-sm font-semibold text-zinc-100">Warm owners: conversation review</p>
+            <p className="text-xs text-zinc-500">A helper read every card and picked VIP / Warm / Cold / Cut. Separate from your Warm owners picks.</p>
+          </div>
+          <button
+            onClick={() => setConvReviewOpen(false)}
+            className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300 bg-zinc-800 border border-zinc-700 hover:border-zinc-500 px-3 py-1.5 rounded transition-colors"
+          >
+            <X className="w-3.5 h-3.5" />
+            Exit
+          </button>
+        </div>
+        <WarmOwnerConvReview />
+      </div>
+    )
+  }
+
   // ── Warm owner review (January mailer) takes over the whole tab the same way.
   if (warmOwnersOpen) {
     return (
@@ -1419,6 +1445,12 @@ function CRMSTabInner() {
             <p className="text-sm font-semibold text-zinc-100">Warm owners: January mailer</p>
             <p className="text-xs text-zinc-500">Everyone who ever answered a mailer. One pick each before the list is rebuilt.</p>
           </div>
+          <button
+            onClick={() => { setWarmOwnersOpen(false); setConvReviewOpen(true) }}
+            className="ml-auto text-xs text-sky-300 border border-sky-500/40 hover:border-sky-400 px-3 py-1.5 rounded transition-colors"
+          >
+            Conversation review →
+          </button>
           <button
             onClick={() => setWarmOwnersOpen(false)}
             className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300 bg-zinc-800 border border-zinc-700 hover:border-zinc-500 px-3 py-1.5 rounded transition-colors"
