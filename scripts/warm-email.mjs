@@ -18,7 +18,8 @@
  * (rules below), spreads send days evenly from --start to --end.
  * send: approved rows due today, 9 AM–5 PM Pacific, a few per engine tick so
  * the day's share goes out spread across the day. Re-checks the card
- * (still C, not do-not-contact) and suppression right before each send.
+ * (still C, not do-not-contact), suppression and the campaign list's dead
+ * addresses (bounced, bad, unsubscribed) right before each send.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -131,6 +132,8 @@ export function buildMime({ to, subject, body, header }) {
   return [...head, `Content-Type: multipart/related; boundary="${rel}"`, "", `--${rel}`, `Content-Type: multipart/alternative; boundary="${alt}"`, "", altPart, ...headerPart, ...signaturePartLines(rel), `--${rel}--`].join("\r\n")
 }
 
+// Campaign-list statuses that mean "never email this address again".
+const DEAD_EMAIL_STATUSES = ["bounced", "bad_email", "unsubscribed", "suppressed", "invalid"]
 const laDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })
 const laHour = (d = new Date()) => Number(d.toLocaleString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hour12: false })) % 24 + d.getMinutes() / 60
 const lc = (s) => String(s ?? "").trim().toLowerCase()
@@ -159,7 +162,7 @@ async function build({ round, start, end, limit, apply }) {
   const existing = new Set((await all(client, "warm_emails", "id, relationship_id", (q) => q.eq("round", round))).map((r) => r.relationship_id))
   const supp = new Set((await all(client, "suppression", "id, email")).map((s) => lc(s.email)).filter(Boolean))
   // An address the campaign already knows is dead or opted out (bounced, unsubscribed…) is skipped too.
-  for (const c of await all(client, "campaign_contacts", "id, email, status", (q) => q.in("status", ["bounced", "bad_email", "unsubscribed", "suppressed", "invalid"]))) if (c.email) supp.add(lc(c.email))
+  for (const c of await all(client, "campaign_contacts", "id, email, status", (q) => q.in("status", DEAD_EMAIL_STATUSES))) if (c.email) supp.add(lc(c.email))
   const since = new Date(Date.now() - 7 * 86400000).toISOString()
   const recent = new Set((await all(client, "relationship_touches", "id, relationship_id", (q) => q.gte("occurred_at", since))).map((t) => t.relationship_id))
   const seenEmail = new Set()
@@ -250,11 +253,16 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
   const n = Math.max(0, Math.min(due.length, shouldBe - (sentToday ?? 0), 4))
   if (!n) return { sent: [], skipped: [], note: `on pace (${sentToday} sent today)` }
   const supp = new Set((await all(client, "suppression", "id, email")).map((s) => lc(s.email)).filter(Boolean))
+  // 2026-12-09: an address that bounced or failed the check AFTER the round
+  // was built (a cold send, an earlier warm send) is skipped too. Until now
+  // only the build looked at the campaign list; the send looked at suppression.
+  const dead = new Map()
+  for (const c of await all(client, "campaign_contacts", "id, email, status", (q) => q.in("status", DEAD_EMAIL_STATUSES))) if (c.email) dead.set(lc(c.email), c.status)
   const gmail = dryRun ? null : await gmailClientFor(WARM_FROM)
   const sent = [], skipped = []
   for (const r of due.slice(0, n)) {
     const { data: card } = await client.from("relationships").select("name, ladder, status, email").eq("id", r.relationship_id).maybeSingle()
-    const why = !card ? "card deleted" : card.status === "do_not_contact" ? "card is do-not-contact" : card.ladder !== "C" ? `card is no longer warm (${card.ladder ?? "unsorted"})` : supp.has(lc(r.email)) ? "on the do-not-email list" : null
+    const why = !card ? "card deleted" : card.status === "do_not_contact" ? "card is do-not-contact" : card.ladder !== "C" ? `card is no longer warm (${card.ladder ?? "unsorted"})` : supp.has(lc(r.email)) ? "on the do-not-email list" : dead.has(lc(r.email)) ? `address is ${dead.get(lc(r.email))} on the campaign list` : null
     if (why) {
       skipped.push({ email: r.email, why })
       if (!dryRun) await client.from("warm_emails").update({ status: "skipped", note: why, updated_at: new Date().toISOString() }).eq("id", r.id)
