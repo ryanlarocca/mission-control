@@ -463,7 +463,7 @@ export function EmailCampaignTab() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 text-zinc-100">
       <div className="mb-1 text-[11px] font-semibold uppercase tracking-widest text-zinc-500">
-        Agent outreach · sends as info@lrghomes.com · agents line (650) 910-4007
+        Agent outreach · cold from ryan@lrghomesbuys.com · warm from ryan@lrghomesoffers.com · agents line (650) 910-4007
       </div>
       <h1 className="mb-4 text-xl font-semibold">Email Campaign</h1>
 
