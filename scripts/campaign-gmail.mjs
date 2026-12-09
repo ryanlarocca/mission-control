@@ -14,7 +14,8 @@
 import { createHmac } from "node:crypto"
 import { google } from "googleapis"
 import emailMime from "./email-mime.js"
-const { buildEmailMime } = emailMime
+import { splitColdSignature, signatureHtml, signatureText, buildSignedMime } from "./email-signature.mjs"
+const { buildEmailMime, bodyToHtml } = emailMime
 
 export const GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"]
 
@@ -64,6 +65,20 @@ export function buildCampaignMime({ from, to, subject, body, contactId, unsubHea
     const url = `https://mission-control-three-chi.vercel.app/api/campaign/unsub/${unsubToken(contactId)}`
     headers.push(`List-Unsubscribe: <mailto:${from}?subject=unsubscribe>, <${url}>`)
     headers.push("List-Unsubscribe-Post: List-Unsubscribe=One-Click")
+  }
+  // Ryan 2026-12-08: the stock signature becomes a real block (photo, name,
+  // phone). Drafts keep the plain text; it is swapped here. NO website link on
+  // cold: judge-inbox tests 12-8 — photo+link → Spam, link only → Spam, photo
+  // only → Inbox, old signature → Inbox (lrghomes.com's July reputation). The
+  // warm email (offers) carries the link and landed Inbox.
+  const sig = splitColdSignature(body)
+  if (sig) {
+    const opts = { phone: sig.phone, phoneLabel: "Call or text: ", footer: sig.footer, link: false }
+    return buildSignedMime({
+      headers: [`From: Ryan LaRocca <${from}>`, `To: ${to}`, `Subject: ${subject}`, ...headers],
+      text: `${sig.main}\n\n${signatureText(opts)}`,
+      html: `${bodyToHtml(sig.main)}${signatureHtml(opts)}`,
+    })
   }
   return buildEmailMime({ from: `Ryan LaRocca <${from}>`, to, subject, body, extraHeaders: headers })
 }

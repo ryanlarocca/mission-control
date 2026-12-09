@@ -27,6 +27,7 @@ import { createRequire } from "node:module"
 import { createClient } from "@supabase/supabase-js"
 import { gmailClientFor, b64url } from "./campaign-gmail.mjs"
 import { verifyEmail } from "./campaign-verify.mjs"
+import { signatureHtml, signaturePartLines } from "./email-signature.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, "..")
@@ -109,7 +110,9 @@ const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, 
 function renderHtml(body, withHeader) {
   const [main, ...rest] = body.split(/\n(?=Ryan LaRocca\n)/)
   const paras = main.split(/\n\n/).map((p) => `<p style="margin:0 0 12px">${esc(p)}</p>`).join("")
-  const sig = `<p style="margin:0">${esc(rest.join("\n")).replace(/\n/g, "<br>")}</p>`
+  // Ryan 2026-12-08: a real signature block (photo, phone, link to lrghomes.com).
+  const phone = rest.join("\n").split("\n").find((l) => /\(\d{3}\)\s*\d{3}-\d{4}/.test(l)) ?? SIGNATURE[2]
+  const sig = signatureHtml({ phone: phone.trim() })
   const img = withHeader ? '<img src="cid:header@lrghomes" width="600" style="max-width:100%;height:auto;display:block;margin-bottom:16px" alt="Merry Christmas from Ryan and LRG Homes">' : ""
   return `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.45;color:#222;max-width:600px">${img}${paras}${sig}</div>`
 }
@@ -118,9 +121,9 @@ export function buildMime({ to, subject, body, header }) {
   const alt = `alt_${id()}`, rel = `rel_${id()}`
   const head = [`From: Ryan LaRocca <${WARM_FROM}>`, `To: ${to}`, `Subject: ${subject}`, "MIME-Version: 1.0"]
   const altPart = [`--${alt}`, "Content-Type: text/plain; charset=UTF-8", "", body, `--${alt}`, "Content-Type: text/html; charset=UTF-8", "", renderHtml(body, !!header), `--${alt}--`].join("\r\n")
-  if (!header) return [...head, `Content-Type: multipart/alternative; boundary="${alt}"`, "", altPart].join("\r\n")
-  const png = fs.readFileSync(header).toString("base64").replace(/.{76}/g, "$&\r\n")
-  return [...head, `Content-Type: multipart/related; boundary="${rel}"`, "", `--${rel}`, `Content-Type: multipart/alternative; boundary="${alt}"`, "", altPart, `--${rel}`, `Content-Type: image/png; name="${path.basename(header)}"`, "Content-Transfer-Encoding: base64", "Content-ID: <header@lrghomes>", `Content-Disposition: inline; filename="${path.basename(header)}"`, "", png, `--${rel}--`].join("\r\n")
+  // The signature photo + logo always ride along (cid:), the round's header image when it has one.
+  const headerPart = header ? [`--${rel}`, `Content-Type: image/png; name="${path.basename(header)}"`, "Content-Transfer-Encoding: base64", "Content-ID: <header@lrghomes>", `Content-Disposition: inline; filename="${path.basename(header)}"`, "", fs.readFileSync(header).toString("base64").replace(/.{76}/g, "$&\r\n")] : []
+  return [...head, `Content-Type: multipart/related; boundary="${rel}"`, "", `--${rel}`, `Content-Type: multipart/alternative; boundary="${alt}"`, "", altPart, ...headerPart, ...signaturePartLines(rel), `--${rel}--`].join("\r\n")
 }
 
 const laDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })
