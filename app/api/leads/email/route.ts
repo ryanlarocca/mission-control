@@ -8,7 +8,9 @@ import { explicitOptOutPhrase, inheritContactDnc, markContactDnc, optOutMailLine
 // + Sonnet triage + Supabase insert can blow past Vercel's 10s default. Bump it.
 // 30 → 60 (2026-10-21): triage moved from Haiku to Sonnet 5 (~2-3× slower)
 // and runs inline (`await triageEmailLead`).
-export const maxDuration = 60
+// 60 → 120 (2026-12-09): an agent's campaign reply now also gets a suggested
+// reply drafted inline (a second Sonnet call) after its alert.
+export const maxDuration = 120
 import { CAMPAIGN_INBOXES, processCampaignInbox } from "@/lib/campaignInbox"
 import {
   EMAIL_CAMPAIGN_MAP,

@@ -244,6 +244,20 @@ function listAttachments(payload: gmail_v1.Schema$MessagePart | undefined): Arra
   return out
 }
 
+/** Our own email images riding back in the agent's quoted reply: the
+ * signature photo + logo (scripts/email-signature.mjs) and the warm-email
+ * header cards (public/email/warm-*). Not the agent's files — never posted
+ * (Ryan 2026-12-09, Mary Faria's reply came back with all three). */
+export function isOwnEmailImage(filename: string): boolean {
+  return /^(ryan-larocca\.jpe?g|lrg-homes\.png|warm-[\w-]+\.(png|jpe?g))$/i.test(filename.trim())
+}
+
+/** The agent's own files on a reply: our echoed images and tiny inline
+ * signature logos left out. */
+function agentFiles(payload: gmail_v1.Schema$MessagePart | undefined): Array<{ filename: string; mime: string; attachmentId: string; size: number }> {
+  return listAttachments(payload).filter((a) => !isOwnEmailImage(a.filename) && !(a.size > 0 && a.size < 4096 && /^image\//i.test(a.mime)))
+}
+
 /** Post every attachment on a reply to Telegram under its alert. Never
  * throws — a bad file must not lose the reply. Inline signature images
  * (tiny) are skipped. */
@@ -253,8 +267,7 @@ async function forwardAttachments(
   args: { gmailId: string; payload: gmail_v1.Schema$MessagePart | undefined; who: string; replyTo: number | null }
 ): Promise<number> {
   let posted = 0
-  for (const a of listAttachments(args.payload)) {
-    if (a.size > 0 && a.size < 4096 && /^image\//i.test(a.mime)) continue // signature logos
+  for (const a of agentFiles(args.payload)) {
     try {
       const { data } = await gmail.users.messages.attachments.get({ userId: "me", messageId: args.gmailId, id: a.attachmentId })
       if (!data.data) continue
@@ -651,15 +664,43 @@ async function handleContactMessage(
   const trackedLine = tracked ? autoTrackLine(tracked) : ""
   const headline = [tag && `${tag}${triage?.address ? ` — ${esc(triage.address)}` : ""}`, cardLine, trackedLine].filter(Boolean).join("  ")
   const phonesLine = card?.phonesLine ? esc(card.phonesLine) : ""
-  const files = listAttachments(payload)
+  const files = agentFiles(payload)
   // The alert records its card (2026-11-11), so Draft: and a typed reply find
   // the campaign contact through it instead of by the name in the text.
   const about = card ? agentReplyAbout(card.id, await cardPhone(sb, card.id), contact.phone) : null
   const alertId = await sendCampaignAlert(sb,
-    `✉️ <b>AGENT REPLY</b> — <b>${esc(contact.name ?? contact.email ?? "")}</b> (after T${contact.touch_number})${headline ? `\n${headline}` : ""}${phonesLine ? `\n${phonesLine}` : ""}\n"${esc(alertBody)}"${truncated ? "\n… [message truncated — full email in Gmail]" : ""}${files.length ? `\n📎 ${files.length} attachment${files.length === 1 ? "" : "s"} below` : ""}\n\nDrip continues as scheduled. Reply to this message to send it as a threaded email from ${esc(mailbox)}, or "draft: your guidance" for a Claude draft first.`,
+    `✉️ <b>AGENT REPLY</b> — <b>${esc(contact.name ?? contact.email ?? "")}</b> (after T${contact.touch_number})${headline ? `\n${headline}` : ""}${phonesLine ? `\n${phonesLine}` : ""}\n"${esc(alertBody)}"${truncated ? "\n… [message truncated — full email in Gmail]" : ""}${files.length ? `\n📎 ${files.length} attachment${files.length === 1 ? "" : "s"} below` : ""}\n\nSuggested reply below (tap ✅ to send from ${esc(mailbox)}). Or reply to this message with your own words to send them, or "draft: your guidance" for a different draft.`,
     { about, ...(card ? { buttons: ladderButtons(card.id, warmed.to) } : {}) }
   )
   if (files.length) await forwardAttachments(sb, gmail, { gmailId, payload, who: contact.name ?? contact.email ?? "agent", replyTo: alertId })
+  await autoDraftReply(contact, triage, alertId)
+}
+
+/** The suggested reply under every genuine AGENT REPLY (Ryan 2026-12-09:
+ * "like the mailer leads — a nice note back helps the response rate"). Same
+ * draft machinery as "draft:" — nothing sends until he taps ✅. Never throws;
+ * a failed draft leaves the alert as it was. */
+export function autoDraftGuidance(triage: Pick<ReplyTriage, "label" | "summary"> | null): string {
+  const read = triage?.summary ? ` The reply reads as: ${triage.summary}.` : ""
+  return [
+    `Write a short, warm reply to the agent's latest email. Answer what they actually said, nothing more.${read}`,
+    "Two to four sentences. If they shared news (a listing sold, a deal closed), congratulate them simply. If they sent a property, thank them and ask only for what's needed to look at it (price, condition, occupancy). If they asked a question, answer it plainly or say Ryan will follow up.",
+    "Use their words for what happened: 'sold' stays 'sold' (an accepted offer), never 'closed'. No pitch, no list of what Ryan buys, no recap of past emails, no promises on price or timing. Plain and friendly, like a colleague.",
+  ].join(" ")
+}
+
+async function autoDraftReply(contact: CampaignContact, triage: ReplyTriage | null, alertId: number | null): Promise<void> {
+  try {
+    const { draftCampaignEmail, postCampaignDraft } = await import("./campaignDraft")
+    const out = await draftCampaignEmail({ contactName: contact.name, contactId: contact.id, guidance: autoDraftGuidance(triage) })
+    if (!out.success || !out.eventId) {
+      console.error("[campaign-inbox] auto-draft failed:", out.error)
+      return
+    }
+    await postCampaignDraft(out, alertId)
+  } catch (e) {
+    console.error("[campaign-inbox] auto-draft failed:", e instanceof Error ? e.message : String(e))
+  }
 }
 
 /** Who an AGENT REPLY alert is about: the card, its number (the card's, else
