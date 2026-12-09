@@ -52,7 +52,7 @@ async function all(table, cols, f = q => q, order = "id") {
 
 // ── master rows ────────────────────────────────────────────────────────────
 const master = await all("master_list",
-  "id, parcel_key, source, site_address, site_address_city, site_address_zip, full_mail_address, mail_address, mail_address_zip, owner_name, owner1_first_name, owner1_last_name, owner2_first_name, owner2_last_name, notes",
+  "id, parcel_key, source, site_address, site_address_city, site_address_zip, full_mail_address, mail_address, mail_address_zip, owner_name, owner1_first_name, owner1_last_name, owner2_first_name, owner2_last_name, notes, other_addresses",
   q => q.eq("is_current", true))
 const DIR = { NORTH: "N", SOUTH: "S", EAST: "E", WEST: "W" }
 const ns = a => normStreet(a).split(" ").map(w => DIR[w] ?? w).join(" ")
@@ -62,10 +62,12 @@ const push = (m, k, v) => { if (!k) return; (m.get(k) ?? m.set(k, []).get(k)).pu
 const ownerKey = r => `${normText(r.owner_name)}|${ns(r.full_mail_address || r.mail_address)}|${zip5(r.mail_address_zip)}`
 const masterCities = new Set()
 for (const r of master) {
-  const st = ns(r.site_address)
-  push(byStreet, st, r)
-  push(byStreetZip, st && zip5(r.site_address_zip) ? `${st}|${zip5(r.site_address_zip)}` : "", r)
-  push(byStreetCity, st ? `${st}|${normCity(r.site_address_city)}` : "", r)
+  // The property's own address + the addresses of its other pieces (2026-12-09 fold).
+  for (const st of new Set([r.site_address, ...(r.other_addresses ?? [])].map(a => ns(a)).filter(Boolean))) {
+    push(byStreet, st, r)
+    push(byStreetZip, zip5(r.site_address_zip) ? `${st}|${zip5(r.site_address_zip)}` : "", r)
+    push(byStreetCity, `${st}|${normCity(r.site_address_city)}`, r)
+  }
   masterCities.add(normCity(r.site_address_city))
   for (const [f, l] of [[r.owner1_first_name, r.owner1_last_name], [r.owner2_first_name, r.owner2_last_name]])
     if (f && l) push(byName, `${normText(f).split(" ")[0]} ${normText(l)}`, r)

@@ -1,5 +1,6 @@
-// Master owner list (2026-12-07). One row per property from Dominic's 2026
-// county pulls (table master_list, see supabase/migrations/2026-12-07_master_list.sql).
+// Master owner list (2026-12-07). One current row per property from Dominic's 2026
+// county pulls (since 2026-12-09 Santa Clara's numbered pieces of one APN are
+// one property: property_key; the other pieces' addresses are in other_addresses) (table master_list, see supabase/migrations/2026-12-07_master_list.sql).
 //
 // Ryan's rule: the master changes at ONE moment — when the matcher ties a
 // caller to a property (the mailed-record tag on the lead card). That write
@@ -17,7 +18,7 @@ export const MASTER_CARD_COLUMNS =
   "site_address, site_address_city, site_address_zip, full_mail_address, mail_address_city, mail_address_state, mail_address_zip, " +
   "owner_occupied, use_code_description, number_of_units, building_area, year_built, lot_area_sqft, bedrooms, bathrooms, " +
   "sale_date, sales_price, non_dollar_sale_date, seller1_first_name, seller1_last_name, " +
-  "mailers_received, last_mailed, status, talked_to_on, lead_id, notes"
+  "mailers_received, last_mailed, status, talked_to_on, lead_id, notes, property_key, other_addresses, previous_owner, previous_owner_date"
 
 export interface MasterRow {
   id: string
@@ -55,6 +56,10 @@ export interface MasterRow {
   talked_to_on: string | null
   lead_id: string | null
   notes: string | null
+  property_key: string | null
+  other_addresses: string[] | null
+  previous_owner: string | null
+  previous_owner_date: string | null
 }
 
 /** Same key the loader builds: "SANTA CLARA:419-42-023 02". */
@@ -78,7 +83,10 @@ export async function masterRowsForLead(sb: SupabaseClient, leadIds: string[], r
     const { data: rec } = await sb.from("mail_records").select("county, parcel_number").eq("id", recordId).maybeSingle()
     const key = rec ? masterParcelKey((rec as { county: string | null }).county, (rec as { parcel_number: string | null }).parcel_number) : null
     if (key) {
-      const { data } = await sb.from("master_list").select(MASTER_CARD_COLUMNS).eq("parcel_key", key).eq("is_current", true).maybeSingle()
+      // The letter may have gone to any piece of the property; show its current row.
+      const { data: piece } = await sb.from("master_list").select("property_key").eq("parcel_key", key).limit(1).maybeSingle()
+      const pk = (piece as { property_key: string | null } | null)?.property_key ?? key
+      const { data } = await sb.from("master_list").select(MASTER_CARD_COLUMNS).eq("property_key", pk).eq("is_current", true).limit(1).maybeSingle()
       if (data) out.set((data as unknown as MasterRow).id, data as unknown as MasterRow)
     }
   }

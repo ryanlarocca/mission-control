@@ -14,6 +14,13 @@
  * own columns (mailers_received, last_mailed, status, talked_to_on, lead_id,
  * notes) are never written here, so reloading a file keeps them.
  * Rule: 2026 data only (Ryan 12-7) — the script refuses list dates before 2026.
+ *
+ * One current row per PROPERTY (2026-12-09): each row gets a property_key —
+ * the one its parcel already has, else for Santa Clara the base APN (pieces
+ * "274-14-018 01/02" are one property) unless that APN was left unfolded for
+ * review, else the parcel itself. After the load, master_list_refresh_current()
+ * makes the newest row of each property current and carries our columns
+ * (status, lead, talked to, notes, other addresses, previous owner) onto it.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -92,6 +99,19 @@ console.log(`${SOURCE} (${path.basename(FILES[0])}): ${head.length} columns, ${s
 
 if (APPLY) {
   const sb = await db()
+  // property_key: reuse the parcel's; Santa Clara pieces share the base APN.
+  const known = new Map(), scKeys = new Map()
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from("master_list").select("parcel_key, property_key").like("parcel_key", "SANTA CLARA:%").order("id").range(from, from + 999)
+    if (error) throw new Error(error.message)
+    for (const r of data) { known.set(r.parcel_key, r.property_key); const b = r.parcel_key.replace(/\s.*$/, ""); (scKeys.get(b) ?? scKeys.set(b, new Set()).get(b)).add(r.property_key) }
+    if (data.length < 1000) break
+  }
+  for (const r of out) {
+    if (!r.parcel_key.startsWith("SANTA CLARA:")) { r.property_key = r.parcel_key; continue }
+    const b = r.parcel_key.replace(/\s.*$/, ""), seen = scKeys.get(b)
+    r.property_key = known.get(r.parcel_key) ?? (!seen || seen.has(b) ? b : r.parcel_key)
+  }
   for (let i = 0; i < out.length; i += 500) {
     const { error } = await sb.from("master_list").upsert(out.slice(i, i + 500), { onConflict: "source,parcel_key" })
     if (error) throw new Error(`upsert at ${i}: ${error.message}`)

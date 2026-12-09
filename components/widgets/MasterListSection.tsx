@@ -33,6 +33,9 @@ interface MasterRow {
   status: string | null
   talked_to_on: string | null
   notes: string | null
+  other_addresses?: string[] | null
+  previous_owner?: string | null
+  previous_owner_date?: string | null
 }
 
 const money = (v: string | null) => {
@@ -81,6 +84,7 @@ export default function MasterListSection({ leadId, refreshKey }: { leadId: stri
             <div className="flex flex-wrap items-center gap-x-2">
               <span className="text-zinc-500">📇 Master list:</span>
               <span className="text-zinc-100 font-medium">{r.site_address}{r.site_address_city ? `, ${r.site_address_city}` : ""}</span>
+              {r.other_addresses?.length ? <span className="text-[10px] text-zinc-500">also {r.other_addresses.join(" · ")}</span> : null}
               {r.status && <span className="rounded border border-amber-900/60 bg-amber-950/30 px-1.5 text-[10px] text-amber-200">{r.status}</span>}
               {r.source.startsWith("added-by-us") && <span className="text-[10px] text-zinc-500">added by us</span>}
             </div>
@@ -88,6 +92,7 @@ export default function MasterListSection({ leadId, refreshKey }: { leadId: stri
             <div><span className="text-zinc-500">Mails to:</span> <span className="text-zinc-100">{mail || "—"}</span></div>
             {facts && <div className="text-zinc-400">{facts}</div>}
             {sale && <div className="text-zinc-400">{sale}</div>}
+            {r.previous_owner && <div className="text-zinc-400"><span className="text-zinc-500">Previous owner:</span> {r.previous_owner}{r.previous_owner_date ? ` (until ${r.previous_owner_date})` : ""}</div>}
             <div className="text-zinc-400">
               Letters received: {r.mailers_received}{r.last_mailed ? ` · last: ${r.last_mailed}` : ""}
               {r.talked_to_on ? ` · talked to ${r.talked_to_on}` : ""}

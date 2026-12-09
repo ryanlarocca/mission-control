@@ -71,13 +71,14 @@ for (const f of FILES) {
     keys.add(`${c.toUpperCase()}:${p.replace(/\s+/g, " ")}`)
   }
 }
-// How many land on a current master row?
-const list = [...keys]; let onMaster = 0
+// How many land on the master? (any row of the parcel: its property's current row gets the letter)
+const list = [...keys]; const found = new Set()
 for (let i = 0; i < list.length; i += 300) {
-  const { count, error } = await sb.from("master_list").select("id", { count: "exact", head: true }).eq("is_current", true).in("parcel_key", list.slice(i, i + 300))
+  const { data, error } = await sb.from("master_list").select("parcel_key").in("parcel_key", list.slice(i, i + 300))
   if (error) throw error
-  onMaster += count ?? 0
+  for (const r of data ?? []) found.add(r.parcel_key)
 }
+const onMaster = found.size
 console.log(`${TAG}: ${rows} rows in ${FILES.length} file(s) → ${keys.size} properties (${noParcel} seed/test rows skipped); ${onMaster} on the current master`)
 
 if (APPLY) {
