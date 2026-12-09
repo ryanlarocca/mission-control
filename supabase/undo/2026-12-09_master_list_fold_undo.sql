@@ -1,7 +1,9 @@
 -- UNDO the 2026-12-09 "one row per property" fold of the master list.
--- Puts every master_list row's state back exactly as it was before the fold,
--- from the copy taken inside the fold transaction
--- (public.master_list_backup_20261209), and removes the new columns.
+-- The fold logged every row whose own columns it changed in
+-- public.master_list_fold_log (fold_batch 'fold-2026-12-09'): the row's
+-- is_current, status, lead_id, talked_to_on and notes BEFORE the fold. This puts
+-- them back and removes the new columns. (Last resort: the full CSV/SQL export
+-- in marketing-machine/january-2027/data/master-audit-2026-12-09/backup_before_fold/.)
 --
 -- Run in this order:
 --   1. node scripts/run-migration.mjs supabase/undo/2026-12-09_master_list_fold_undo.sql
@@ -9,17 +11,31 @@
 --        node scripts/run-migration.mjs supabase/migrations/2026-12-07_master_list.sql
 --        node scripts/run-migration.mjs supabase/migrations/2026-12-07_master_list_lead_trigger.sql
 --        node scripts/run-migration.mjs supabase/migrations/2026-12-07_master_list_drops.sql
---   3. git revert the code commit that came with the fold (lib/masterList.ts reads property_key).
--- Lead links / statuses written AFTER the fold are lost by step 1: check
--- master_list_fold_log and leads.mail_record_id changes since the fold first.
--- Rows added after the fold (new loads) are kept as they are.
+--   3. recount letters the old way: select public.master_list_recount_letters();
+--   4. drop function if exists public.master_status_rank(text);
+--      drop function if exists public.master_owner_same(text, text);
+--   5. git revert the code commit that came with the fold (lib/masterList.ts reads property_key).
+-- Lead links / statuses written AFTER the fold stay only if they're on rows
+-- the fold never touched: check leads changed since the fold first.
 
 begin;
+with first as (
+  select distinct on (row_id) row_id, before
+    from public.master_list_fold_log
+   where fold_batch = 'fold-2026-12-09' and action in ('kept', 'moved-from')
+   order by row_id, id
+)
 update public.master_list m set
-  is_current = b.is_current, mailers_received = b.mailers_received, last_mailed = b.last_mailed,
-  status = b.status, talked_to_on = b.talked_to_on, lead_id = b.lead_id, notes = b.notes, updated_at = now()
-from public.master_list_backup_20261209 b where b.id = m.id;
+  is_current = (f.before->>'is_current')::boolean,
+  status = f.before->>'status',
+  lead_id = (f.before->>'lead_id')::uuid,
+  talked_to_on = (f.before->>'talked_to_on')::date,
+  notes = f.before->>'notes',
+  updated_at = now()
+from first f where m.id = f.row_id;
 
+drop trigger if exists master_list_keys on public.master_list;
+drop function if exists public.master_list_keys();
 drop function if exists public.master_list_refresh_current(text);
 drop aggregate if exists public.array_agg_flat(text[]);
 drop function if exists public.array_agg_flat_sfunc(text[], text[]);
@@ -32,9 +48,5 @@ alter table public.master_list
   drop column if exists previous_owner, drop column if exists previous_owner_date, drop column if exists previous_owner_source,
   drop column if exists folded_into, drop column if exists fold_batch,
   drop column if exists owner_match_key, drop column if exists mail_match_key;
--- The 12-07 trigger function (step 2) replaces the new one; these helpers go after it.
 alter table if exists public.master_list_fold_log rename to master_list_fold_log_undone_20261209;
 commit;
--- after step 2:
---   drop function if exists public.master_status_rank(text);
---   drop function if exists public.master_owner_same(text, text);

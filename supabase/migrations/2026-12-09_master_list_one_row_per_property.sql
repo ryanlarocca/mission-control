@@ -27,7 +27,9 @@
 -- and every touched row's prior values go to master_list_fold_log.
 --
 -- Templated: __S__ is the schema (public live; a scratch schema for tests).
--- Apply: node scripts/master-list-fold.mjs --migrate   (renders __S__ = public)
+-- Apply: node scripts/master-list-fold.mjs --migrate   (renders __S__ = public;
+--        everything above the @@TAG_FN@@ marker; the matcher function below it
+--        is switched inside the fold transaction, once property_key is filled)
 -- Undo:  supabase/undo/2026-12-09_master_list_fold_undo.sql
 
 alter table __S__.master_list
@@ -38,10 +40,22 @@ alter table __S__.master_list
   add column if not exists previous_owner_source text,
   add column if not exists folded_into uuid,
   add column if not exists fold_batch text,
-  add column if not exists owner_match_key text generated always as (nullif(upper(regexp_replace(btrim(owner_name), '\s+', ' ', 'g')), '')) stored,
-  add column if not exists mail_match_key text generated always as (
-    case when nullif(btrim(full_mail_address), '') is null then null
-         else upper(regexp_replace(btrim(full_mail_address), '\s+', ' ', 'g')) || '|' || coalesce(left(btrim(mail_address_zip), 5), '') end) stored;
+  add column if not exists owner_match_key text,
+  add column if not exists mail_match_key text;
+
+-- Match keys are kept by a trigger (plain columns: adding them rewrites nothing;
+-- the fold script fills existing rows in small batches).
+create or replace function __S__.master_list_keys() returns trigger
+language plpgsql set search_path = __S__ as $$
+begin
+  new.owner_match_key := nullif(upper(regexp_replace(btrim(coalesce(new.owner_name, '')), '\s+', ' ', 'g')), '');
+  new.mail_match_key := case when nullif(btrim(new.full_mail_address), '') is null then null
+    else upper(regexp_replace(btrim(new.full_mail_address), '\s+', ' ', 'g')) || '|' || coalesce(left(btrim(new.mail_address_zip), 5), '') end;
+  return new;
+end $$;
+drop trigger if exists master_list_keys on __S__.master_list;
+create trigger master_list_keys before insert or update of owner_name, full_mail_address, mail_address_zip
+  on __S__.master_list for each row execute function __S__.master_list_keys();
 
 create index if not exists master_list_property on __S__.master_list (property_key, list_date desc);
 create index if not exists master_list_property_current on __S__.master_list (property_key) where is_current;
@@ -229,6 +243,7 @@ end $$;
 revoke execute on function __S__.master_list_refresh_current(text) from public, anon, authenticated;
 revoke all on function __S__.master_list_recount_letters() from public, anon, authenticated;
 
+-- @@TAG_FN@@
 -- The matcher → master (replaces the 2026-12-07 version): find the property
 -- through any of its pieces (property_key), also by another piece's address
 -- (other_addresses); "same owner" uses the trimmed match keys. The trigger on
