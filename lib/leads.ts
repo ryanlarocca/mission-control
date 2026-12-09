@@ -632,7 +632,7 @@ export async function sendTwilioSms(args: {
       console.warn(`[sendTwilioSms] ${preferred} is not in the A2P sender pool${pool ? "" : " (pool unreadable)"} — sending from ${defaultFrom}`)
       if (pool && !replyLineWarned.has(preferred)) {
         replyLineWarned.add(preferred)
-        sendTelegramAlert(`⚠️ Text sent from ${defaultFrom} instead of ${preferred} — that line isn't registered under the A2P campaign. Add it in Twilio → Messaging → Services → "Low Volume Mixed" → Sender Pool so replies come from the line the lead contacted.`).catch(() => {})
+        sendOpsAlert(`⚠️ Text sent from ${defaultFrom} instead of ${preferred} — that line isn't registered under the A2P campaign. Add it in Twilio → Messaging → Services → "Low Volume Mixed" → Sender Pool so replies come from the line the lead contacted.`).catch(() => {})
       }
       preferred = null
     }

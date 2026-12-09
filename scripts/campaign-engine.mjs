@@ -278,10 +278,12 @@ function log(msg) {
   console.log(`[campaign] ${msg}`)
 }
 
-async function telegram(text, buttons) {
+async function telegram(text, buttons, ops = false) {
   // Campaign traffic lives on the dedicated campaign bot (2026-07-23);
-  // Thadius's bot is only the fallback if it's ever unset.
-  const token = process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  // Thadius's bot is only the fallback if it's ever unset. Machine trouble
+  // (IMAP, verifier credit, config, a stuck send pass) goes to the helper bot
+  // (opsTelegram; Ryan 2026-12-09: the Marketing bot is for marketing only).
+  const token = (ops && process.env.OPS_BOT_TOKEN) || process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
   const chatId = process.env.TELEGRAM_CHAT_ID
   if (!token || !chatId) return
   const reply_markup = buttons?.length ? { inline_keyboard: [buttons] } : undefined
@@ -299,6 +301,7 @@ async function telegram(text, buttons) {
     console.warn("[campaign] telegram alert failed:", e?.message)
   }
 }
+const opsTelegram = (text) => telegram(text, undefined, true)
 
 function laWeekdayNow() {
   return new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", weekday: "short" }).format(new Date())
@@ -536,7 +539,7 @@ async function draftPass() {
       try { last = JSON.parse(fs.readFileSync(starveFile, "utf-8")).last } catch {}
       if (last !== day) {
         fs.writeFileSync(starveFile, JSON.stringify({ last: day }))
-        await telegram(`⚠️ Campaign drafts starved: ${backlogTotal} un-sent draft/approved rows fill today's ${capTotal}/day caps and ${prev.day ?? "the last weekday"} sent 0 — check the send pass.`)
+        await opsTelegram(`⚠️ Campaign drafts starved: ${backlogTotal} un-sent draft/approved rows fill today's ${capTotal}/day caps and ${prev.day ?? "the last weekday"} sent 0 — check the send pass.`)
       }
     }
     return
@@ -1042,7 +1045,7 @@ async function sendPass() {
   for (const s of SENDERS) {
     if (/@lrghomes\.com$/i.test(s.email) && !process.env.CAMPAIGN_ALLOW_DOMAIN_COLD) {
       log(`REFUSING ${s.email}: cold sends from lrghomes.com are disabled (set CAMPAIGN_ALLOW_DOMAIN_COLD=1 to override)`)
-      await telegram(`⛔ Campaign send pass skipped ${s.email}: lrghomes.com cold sends are disabled. Fix config/campaign-senders.json.`)
+      await opsTelegram(`⛔ Campaign send pass skipped ${s.email}: lrghomes.com cold sends are disabled. Fix config/campaign-senders.json.`)
       budgets.set(s.email, 0)
       continue
     }
@@ -1216,7 +1219,7 @@ async function sendPass() {
   }
   log(`send pass done: ${sent} sent, ${failed} failed${noMx ? ` (${noMx} no_mx — suppressed)` : ""}`)
   if (noMx && !dryRun) bumpHealthCounter("dns_no_mx", noMx)
-  if (failed > noMx) await telegram(`⚠️ Campaign: <b>${failed - noMx}</b> send failures this pass — check campaign_sends.error`)
+  if (failed > noMx) await opsTelegram(`⚠️ Campaign: <b>${failed - noMx}</b> send failures this pass — check campaign_sends.error`)
 }
 
 /**
@@ -1353,7 +1356,7 @@ async function verifyPass() {
     if (e instanceof VerifierAuthError) {
       const text = `⚠️ MillionVerifier stopped the verify pass after ${rows.length}: ${e.message}. ${e.status === 403 ? "Top up the credit pack, then rerun." : `Check ${VERIFIER_ENV} in .env.local.`}`
       if (dryRun) log(`would telegram: ${text}`)
-      else await telegram(escHtml(text))
+      else await opsTelegram(escHtml(text))
       // The scheduled pass must not retry (and re-alert) every 20-minute
       // cycle until the mint hour: mark today as run and stop quietly. The
       // CLI runs (--verify-all / --verify-now) still surface the error.
@@ -1430,7 +1433,7 @@ async function verifyUnknownsRun(apiKey, keyNote) {
   const text = `🔎 MillionVerifier unknowns re-run (timeout ${verifyUnknownsTimeoutS}s)${keyNote}: ${rows.length} re-checked → ${summaryLine(summary)}. Still unknown: ${stillUnknown} (was ${rows.length}; previous reasons ${Object.entries(before).map(([k, v]) => `${k} ${v}`).join(", ")}).${balance !== null ? ` Credits left: ${balance}` : ""}`
   log(text)
   if (dryRun) log(`would telegram: ${text}`)
-  else await telegram(escHtml(text))
+  else await opsTelegram(escHtml(text))
 }
 
 // ---------- DIGEST pass ----------
@@ -1824,7 +1827,7 @@ async function judgeFailed(e) {
   if (dryRun) { log(`would telegram: ${text}`); return }
   const day = ptToday()
   if (readHealthState()[day]?.canary_judge_alerted) return
-  await telegram(escHtml(text))
+  await opsTelegram(escHtml(text))
   patchHealthDay(day, { canary_judge_alerted: text })
 }
 

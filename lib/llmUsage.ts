@@ -76,7 +76,7 @@ function usageDb(): SupabaseClient | null {
 }
 
 async function telegram(text: string): Promise<void> {
-  const token = process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  const token = process.env.OPS_BOT_TOKEN || process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN // helper bot (Ryan 12-9: not marketing)
   const chatId = process.env.TELEGRAM_CHAT_ID
   if (!token || !chatId) return
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {

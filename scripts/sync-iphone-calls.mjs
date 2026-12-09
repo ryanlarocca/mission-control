@@ -68,7 +68,7 @@ async function alert(key, text) {
   const stamp = `/tmp/lrg-iphone-calls-alert-${key}`
   try { if (Date.now() - statSync(stamp).mtimeMs < 6 * 60 * 60 * 1000) return } catch {}
   writeFileSync(stamp, new Date().toISOString())
-  const token = process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  const token = process.env.OPS_BOT_TOKEN || process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN // helper bot: sync trouble (Ryan 12-9)
   const chat = process.env.TELEGRAM_CHAT_ID
   if (!execute || !token || !chat) { console.error(`[alert:${key}] ${text}`); return }
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {

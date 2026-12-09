@@ -25,6 +25,7 @@ import {
   isOwnedNumber,
   type LeadStatus,
   normalizePhone,
+  sendOpsAlert,
   sendTelegramAlert,
   triageEmailLead,
 } from "@/lib/leads"
@@ -281,7 +282,7 @@ async function ingestGoogleVoice(args: {
     console.error(
       `[email][gv] UNPARSEABLE GV forward — mailbox=${mailbox} subject="${subject.slice(0, 80)}"`
     )
-    await sendTelegramAlert(
+    await sendOpsAlert(
       [
         "⚠️ Google Voice forward could NOT be parsed — lead NOT ingested",
         `📬 ${mailbox}`,

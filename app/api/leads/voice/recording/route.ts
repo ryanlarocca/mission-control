@@ -6,6 +6,7 @@ import {
   parseTwilioBody,
   processRecordingBackground,
   isOwnedNumber,
+  sendOpsAlert,
   sendTelegramAlert,
 } from "@/lib/leads"
 import { personPhoneFor } from "@/lib/leadPhones"
@@ -133,7 +134,7 @@ export async function POST(request: Request) {
     console.warn(`[recording] Missing fields — url:${!!recordingUrl} from:${!!callerPhone}`)
     // A real recording with no home is a lost call transcript — say so.
     if (recordingUrl) {
-      await sendTelegramAlert(
+      await sendOpsAlert(
         `⚠️ Call recording not attached to any lead — ${recordingSid || "unknown recording"} (call ${callSid || "?"}). ` +
           `The transcript was not made; replay it with scripts/rescue-call-recording.mjs.`,
       )

@@ -1,6 +1,6 @@
 import type { gmail_v1 } from "googleapis"
 import type { SupabaseClient } from "@supabase/supabase-js"
-import { getLeadsClient } from "@/lib/leads"
+import { getLeadsClient, sendOpsAlert } from "@/lib/leads"
 import { getGmailClient } from "@/lib/gmail"
 import { sendCampaignAlert, sendCampaignDocument } from "@/lib/campaignAlerts"
 import { buildEmailMime, toGmailRaw } from "@/lib/emailMime"
@@ -986,7 +986,7 @@ async function processOneCampaignInbox(mailbox: string, recipientFilter?: string
       await handleContactMessage(sb, gmail, contact, { gmailId, threadId, subject, body, mailbox, sender, payload: message.payload })
     } catch (e) {
       console.error(`[campaign-inbox] failed on ${gmailId}:`, e)
-      await sendCampaignAlert(sb, `⚠️ Campaign inbox processing failed on a message — check Vercel logs (${gmailId})`)
+      await sendOpsAlert(`⚠️ Campaign inbox processing failed on a message — check Vercel logs (${gmailId})`)
     }
   }
 }

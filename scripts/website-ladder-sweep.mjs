@@ -31,7 +31,7 @@ async function alert(text) {
     const last = Number(readFileSync(ALERT_STAMP, "utf8")) || 0
     if (Date.now() - last < 60 * 60 * 1000) return
   } catch { /* no stamp yet */ }
-  const token = process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  const token = process.env.OPS_BOT_TOKEN || process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN // helper bot (Ryan 12-9: not marketing)
   const chat = process.env.TELEGRAM_CHAT_ID
   if (!token || !chat) return
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { getLeadsClient, sendTelegramAlert } from "@/lib/leads"
+import { getLeadsClient, sendOpsAlert } from "@/lib/leads"
 import { autoStatusEnabled, runQuietSweep, runTemperatureCooling, type PersonalTexts } from "@/lib/leadStatus"
 import { sendStatusDigest } from "@/lib/leadStatusDigest"
 
@@ -43,14 +43,14 @@ export async function POST(request: Request) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       console.error("[status-sweep] cooling failed:", msg)
-      await sendTelegramAlert(`⚠️ Daily hot/warm cooling didn't run — ${msg.slice(0, 200)}`).catch(() => {})
+      await sendOpsAlert(`⚠️ Daily hot/warm cooling didn't run — ${msg.slice(0, 200)}`).catch(() => {})
       cooled = { error: msg }
     }
     return NextResponse.json({ enabled: autoStatusEnabled(), quiet, digest, cooled })
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     console.error("[status-sweep] failed:", msg)
-    await sendTelegramAlert(`⚠️ Daily lead-status pass failed — ${msg.slice(0, 200)}`).catch(() => {})
+    await sendOpsAlert(`⚠️ Daily lead-status pass failed — ${msg.slice(0, 200)}`).catch(() => {})
     return NextResponse.json({ error: msg }, { status: 500 })
   }
 }

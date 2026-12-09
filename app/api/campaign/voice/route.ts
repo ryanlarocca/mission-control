@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { FORWARD_TO, getLeadsClient, isOwnedNumber, parseTwilioBody } from "@/lib/leads"
+import { FORWARD_TO, getLeadsClient, isOwnedNumber, parseTwilioBody, sendOpsAlert } from "@/lib/leads"
 import { sendCampaignAlert } from "@/lib/campaignAlerts"
 import { openInboundCallTouch } from "@/lib/office-inbound"
 import { PROD_BASE, twimlAttr } from "@/lib/relationship-calls"
@@ -110,7 +110,7 @@ export async function POST(request: NextRequest) {
   // One of our own Twilio numbers dialing in (a system test) — relay, alert,
   // never create a card for ourselves.
   if (from && isOwnedNumber(from)) {
-    await sendCampaignAlert(sb, `📞 <b>Agents line ringing</b> — from our own line ${fmtPhone(digits)} (system test) — relaying to your cell`)
+    await sendOpsAlert(`📞 <b>Agents line ringing</b> — from our own line ${fmtPhone(digits)} (system test) — relaying to your cell`)
     return xml(plainDialTwiml())
   }
 

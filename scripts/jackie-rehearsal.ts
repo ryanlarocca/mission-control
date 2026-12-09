@@ -512,7 +512,7 @@ async function main(): Promise<void> {
   for (const sc of scenarios) console.log(`   ${sc.id}: ${rows.filter(r => r.id === sc.id && r.check).length}/${runs}`)
 
   if (send) {
-    for (const r of rows.filter(x => !sendOnly || sendOnly.includes(x.id))) await sendVoice(r.mp3, r.caption)
+    for (const r of rows.filter(x => !sendOnly || sendOnly.includes(x.id))) await sendVoice(r.mp3, r.caption, { ops: true }) // rehearsal output → helper bot (Ryan 11-25)
     console.log("Posted to Telegram.")
   }
 }
