@@ -164,8 +164,29 @@ function extractText(payload: gmail_v1.Schema$MessagePart | undefined): string {
   walk(payload, true)
   if (chunks.length === 0) walk(payload, false)
   return chunks
-    .map((c) => (c.mime.includes("html") || /^\s*<(!doctype|html|body|div|meta)/i.test(c.text) ? htmlToText(c.text) : c.text))
+    .map((c) => cleanText(c.mime.includes("html") || /^\s*<(!doctype|html|body|div|meta)/i.test(c.text) ? htmlToText(c.text) : c.text))
     .join("\n")
+}
+
+/** Marketing blasts (Constant Contact, Mailchimp) pad the inbox preview with
+ * invisible characters, often written as entities — "&#847; &zwnj;" — even
+ * in the text/plain part. A broker's listing blast (2026-12-09, 1504 Tenth
+ * St) filled the whole alert with "&#847;". Decode numeric/named entities
+ * left in either part, then drop the invisible padding and the blank lines
+ * it leaves behind. */
+const INVISIBLE = /[­͏؜ᅟᅠ឴឵᠎​-‏‪-‮⁠-⁤⁪-⁯ㅤ﻿ﾠ]/g
+function cleanText(text: string): string {
+  return text
+    .replace(/&#(\d+);/g, (m, d) => { const n = Number(d); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m })
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { const n = parseInt(h, 16); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : m })
+    .replace(/&(zwnj|zwj|shy|lrm|rlm);/gi, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(INVISIBLE, "")
+    .replace(/ /g, " ")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/^[ \t]+$/gm, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
 }
 
 /** Telegram parse_mode:HTML rejects raw <, >, & — agent signatures full of
