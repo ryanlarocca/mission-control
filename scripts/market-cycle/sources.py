@@ -666,7 +666,7 @@ def prev_month(m):
 # "home sales and price" release pages carry the county table (median, YoY,
 # sales YoY) and the Unsold Inventory Index / Median Time on Market table.
 CAR_BASE = "https://www.car.org"
-CAR_INDEX = CAR_BASE + "/aboutus/mediacenter/newsreleases/%dreleases"
+CAR_INDEX = CAR_BASE + "/news-events/mediacenter/newsreleases/%dreleases"   # moved from /aboutus/ in Dec 2026
 CAR_BACKFILL_FROM_YEAR = 2024      # 2024releases starts with the Dec 2023 release -> ~34 months
 CAR_RECENT = 3                     # daily collector reads the newest 3 releases
 
@@ -681,7 +681,7 @@ def car_slug_month(href):
 def car_release_links(text, year):
     """Monthly sales-release links on a C.A.R. YYYYreleases index page -> [(url, slug_month)]."""
     out, seen = [], set()
-    for m in re.finditer(r'href="((?:https://www\.car\.org)?/(?:en/)?aboutus/mediacenter/newsreleases/%dreleases/([^"#?]+))"' % year, text, re.I):
+    for m in re.finditer(r'href="((?:https://www\.car\.org)?/(?:en/)?(?:aboutus|news-events)/mediacenter/newsreleases/%dreleases/([^"#?]+))"' % year, text, re.I):
         href, slug = m.group(1), m.group(2)
         if "sales" not in slug.lower():
             continue
