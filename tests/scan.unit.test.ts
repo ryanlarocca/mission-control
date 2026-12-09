@@ -18,6 +18,9 @@ import {
   soundFrom,
   tappedLine,
   summarizeScans,
+  scanAlertText,
+  warmTag,
+  warmTier,
   type ScanEventRow,
   type ScanRecord,
 } from "@/lib/scan"
@@ -125,7 +128,7 @@ describe("page payload", () => {
       expect(json).not.toContain(secret)
     }
     expect(Object.keys(p).sort()).toEqual(
-      ["ok", "code", "version", "test", "opted_out", "property", "owned_since", "units", "facts", "map", "email", "has_photo", "call_number", "call_display", "text_number", "text_body", "video", "nearby"].sort()
+      ["ok", "code", "version", "test", "opted_out", "property", "owned_since", "units", "facts", "map", "email", "has_photo", "call_number", "call_display", "text_number", "text_body", "video", "nearby", "warm"].sort()
     )
   })
   it("fills the contract fields", () => {
@@ -288,5 +291,56 @@ describe("summarizeScans — sound, page parts, cold feet", () => {
     expect(s.cold_feet).toBe(1)
     expect(s.heat).toBe("Scanned once, tapped Call, no call came in")
     expect(scanTimeline([row("2027-01-11T18:11:00Z", "cold_feet")])[0].text).toBe("Tapped Call, but no call came in within 10 minutes")
+  })
+})
+
+// ── Warm letters (Ryan 12-9): same page, warm line, a video per tier, WARM LEAD on every alert ──
+describe("warm letters", () => {
+  const WARM_ID = "e80decd1-3888-448b-b428-12294115af36"
+  const vip = { ...RECORD, piece: "VIP", arm: null }
+  const warm = { ...RECORD, piece: "WARM", arm: null }
+
+  it("tiers come from the piece; big-drop letters have none", () => {
+    expect(warmTier(vip)).toBe("VIP")
+    expect(warmTier(warm)).toBe("WARM")
+    expect(warmTier({ ...RECORD, piece: "B", arm: "B" })).toBeNull()
+    expect(warmTag("VIP")).toBe("🔥 WARM LEAD (VIP)")
+    expect(warmTag("WARM")).toBe("🔥 WARM LEAD")
+    expect(warmTag(null)).toBeNull()
+  })
+
+  it("the page uses the warm line and the tier's own video", () => {
+    const v = buildPagePayload({ record: vip, parentCampaignId: WARM_ID, test: true, optedOut: false, hasPhoto: false })
+    const w = buildPagePayload({ record: warm, parentCampaignId: WARM_ID, test: true, optedOut: false, hasPhoto: false })
+    for (const p of [v, w]) {
+      expect(p.call_number).toBe("+14084930632")
+      expect(p.text_number).toBe("+14084930632")
+    }
+    expect(v.video.id).toBe("letter-jan27-vip")
+    expect(w.video.id).toBe("letter-jan27-warm")
+    expect(v.warm).toBe("VIP")
+    expect(w.warm).toBe("WARM")
+  })
+
+  it("big-drop pages keep their A / B lines and video, no warm flag", () => {
+    const b = buildPagePayload({ record: { ...RECORD, piece: "B", arm: "B" }, parentCampaignId: "e49dfeef-c98a-41fa-a855-6715c22c0973", test: false, optedOut: false, hasPhoto: false })
+    expect(b.call_number).toBe("+16506803671")
+    expect(b.video.id).toBe("letter-jan27")
+    expect(b.warm).toBeNull()
+  })
+
+  it("every alert from a warm letter says WARM LEAD (VIP when VIP); big-drop alerts don't", () => {
+    for (const kind of SCAN_ALERT_KINDS) {
+      const base = { kind, test: true, event: null, device: "iphone" as const, place: null }
+      expect(scanAlertText({ ...base, record: vip }).split("\n")[0]).toContain("WARM LEAD (VIP)")
+      const w = scanAlertText({ ...base, record: warm }).split("\n")[0]
+      expect(w).toContain("WARM LEAD")
+      expect(w).not.toContain("(VIP)")
+      expect(scanAlertText({ ...base, record: { ...RECORD, piece: "B", arm: "B" } })).not.toContain("WARM")
+    }
+  })
+
+  it("the cold-feet line for a warm tap is the warm line", () => {
+    expect(tappedLine(null, scanPageSettings(WARM_ID), "VIP")).toBe("+14084930632")
   })
 })

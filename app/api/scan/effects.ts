@@ -2,7 +2,7 @@ import { NextRequest } from "next/server"
 import { getLeadsClient, isOwnedNumber, sendTelegramAlert } from "@/lib/leads"
 import { dncListFields } from "@/lib/dnc"
 import { linkMailRecordToCluster, type MailMatchMethod } from "@/lib/mailMatch"
-import { displayPhone, escHtml, letterFormLines, letterVersion } from "@/lib/scan"
+import { displayPhone, escHtml, letterFormLines, letterVersion, warmTag, warmTier } from "@/lib/scan"
 import type { LetterForm, ScanPageSettings, ScanRecord } from "@/lib/scan"
 import type { ScanEffects } from "@/lib/scanServer"
 import { applyCheckback, applyCheckbackContact, ensureScanCard, markScanCardsDnc } from "@/lib/scanCard"
@@ -78,7 +78,8 @@ async function createScanLead(origin: string, record: ScanRecord, form: LetterFo
   const street = (form.building || record.site_address || "").split(",")[0].trim() || null
   const version = letterVersion(record)
   const line = (version && settings.lines[version]) || settings.lines.B || null
-  const message = letterFormLines(form, record.site_address?.trim() || null).join("\n")
+  const warm = warmTier(record)
+  const message = [warmTag(warm) ? `${warmTag(warm)} — January warm letter` : null, ...letterFormLines(form, record.site_address?.trim() || null)].filter(Boolean).join("\n")
 
   const { POST: websiteForm } = await import("@/app/api/leads/website-form/route")
   const res = await websiteForm(
@@ -100,6 +101,7 @@ async function createScanLead(origin: string, record: ScanRecord, form: LetterFo
           from: settings.email,
           mailbox: settings.email_mailbox,
           line: line ? displayPhone(line) : null,
+          warm,
         },
       }),
     })

@@ -208,10 +208,29 @@ export function letterVersion(r: Pick<ScanRecord, "piece" | "arm">): string | nu
 }
 
 export interface ScanVideo { id: string; src: string; src_small: string | null; poster: string | null; label: string | null }
+
+/**
+ * The January 2027 warm letters (Ryan 12-9): same page as the big-drop letter,
+ * their own QR code each, the warm line on Call / Text, and a video by tier.
+ * A warm letter's record carries piece "VIP" or "WARM"; every alert, card
+ * note and lead from it is tagged WARM LEAD (VIP when VIP).
+ */
+export type WarmTier = "VIP" | "WARM"
+export function warmTier(r: Pick<ScanRecord, "piece" | "arm">): WarmTier | null {
+  const v = letterVersion(r)
+  return v === "VIP" || v === "WARM" ? v : null
+}
+/** "🔥 WARM LEAD (VIP)" / "🔥 WARM LEAD" / null. Plain text (no HTML). */
+export function warmTag(tier: WarmTier | null): string | null {
+  return tier === "VIP" ? "🔥 WARM LEAD (VIP)" : tier === "WARM" ? "🔥 WARM LEAD" : null
+}
+
 export interface ScanPageSettings {
   lines: Record<string, string>
   text_body: string
   video: ScanVideo
+  /** A video per letter version (warm: VIP / WARM); a version without one gets `video`. */
+  videos?: Record<string, ScanVideo> | null
   /** Off switch for every Telegram alert of this campaign (side effects still happen). */
   alerts: boolean
   /** The alert kinds that are sent; null = all of them (SCAN_ALERT_KINDS). */
@@ -240,6 +259,7 @@ export function scanPageSettings(
     lines: pick("lines") ?? {},
     text_body: pick("text_body") ?? "",
     video: pick("video") as ScanVideo,
+    videos: (pick("videos") as Record<string, ScanVideo> | undefined) ?? null,
     alerts: pick("alerts") !== false,
     alert_events: Array.isArray(events) ? events.map(String) : null,
     email: typeof pick("email") === "string" && pick("email") ? String(pick("email")) : null,
@@ -309,6 +329,8 @@ export interface ScanPagePayload {
   ok: true
   code: string
   version: string | null
+  /** A warm letter (VIP or WARM): the page tags its Google events with it. */
+  warm: WarmTier | null
   test: boolean
   opted_out: boolean
   property: { address: string | null; city: string | null; state: string; zip: string | null }
@@ -347,6 +369,7 @@ export function buildPagePayload(args: {
     ok: true,
     code: (record.scan_code ?? "").toLowerCase(),
     version,
+    warm: warmTier(record),
     test: args.test,
     opted_out: args.optedOut,
     property: { address: street, city: record.site_city?.trim() || null, state: "CA", zip: record.site_zip?.trim() || null },
@@ -360,7 +383,7 @@ export function buildPagePayload(args: {
     call_display: line ? displayPhone(line) : null,
     text_number: line,
     text_body: settings.text_body.replace("{address}", street ?? "your building"),
-    video: settings.video,
+    video: (version && settings.videos?.[version]) || settings.video,
     nearby: null,
   }
 }
@@ -602,11 +625,12 @@ export function scanAlertText(args: {
   }
   const who = record.printed_name || record.owner_name || "(no name on the letter)"
   const version = letterVersion(record)
+  const warm = warmTag(warmTier(record))
   const lines = [
-    `${args.test ? "TEST · " : ""}${what[kind]}`,
+    `${args.test ? "TEST · " : ""}${warm ? `<b>${warm}</b> · ` : ""}${what[kind]}`,
     `<b>${escHtml(who)}</b>`,
     `🏢 ${escHtml(buildingLine(record))}`,
-    [version ? `Letter ${version}` : null, DEVICE_LABEL[args.device], args.place ? escHtml(args.place) : null].filter(Boolean).join(" · "),
+    [version ? (warm ? `Warm letter${version === "VIP" ? " (VIP)" : ""}` : `Letter ${version}`) : null, DEVICE_LABEL[args.device], args.place ? escHtml(args.place) : null].filter(Boolean).join(" · "),
   ]
   if (kind === "form_submit") {
     if (typeof d.name === "string" && d.name.trim()) lines.push(`🙋 ${escHtml(d.name.trim().slice(0, 80))}`)

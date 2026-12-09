@@ -37,7 +37,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { contactPhone } from "./anonymous"
 import { normCity, normName, normStreet, ownerNameTokens } from "./mailNorm"
 import { pacificDate } from "./pacificDate"
-import { LETTER_FORM_MIN_MS, letterPhone, letterVersion, scanPageSettings, tappedLine, type ScanRecord } from "./scan"
+import { LETTER_FORM_MIN_MS, letterPhone, letterVersion, scanPageSettings, tappedLine, warmTag, warmTier, type ScanRecord } from "./scan"
 
 export const SCAN_LEAD_TYPE = "scan"
 export const SCAN_SOURCE = "Letter scan"
@@ -180,7 +180,9 @@ export function scanCardInsert(record: ScanRecord, campaignId: string | null): R
     name: record.printed_name?.trim() || record.owner_name?.trim() || null,
     property_address: siteLine(record),
     message: [
-      `Scanned the QR code on letter ${version ?? ""}`.trim() + " — hasn't called, texted or sent the form yet",
+      warmTag(warmTier(record))
+        ? `${warmTag(warmTier(record))} — scanned the QR code on their January warm letter; hasn't called, texted or sent the form yet`
+        : `Scanned the QR code on letter ${version ?? ""}`.trim() + " — hasn't called, texted or sent the form yet",
       mailing ? `Mailing address: ${mailing}` : null,
     ].filter(Boolean).join("\n"),
     // Nurture, not New (owner, 2026-12-06: "Am I going to want to see them in

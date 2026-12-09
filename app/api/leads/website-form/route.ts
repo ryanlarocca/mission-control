@@ -71,7 +71,8 @@ const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[A-Za-z]{2,}$/
 // From the letter page (app/api/scan/effects.ts, 2026-12-04): which button,
 // the building's street, and the letter version's own address + line for the
 // thank-you email. Only our own domain is accepted as a sender.
-interface LetterInfo { kind: "number" | "curious"; street: string | null; sender: AutoEmailSender | null; line: string | null }
+// `warm` (2026-12-09): the January warm letter's tier, VIP or WARM: the alert says WARM LEAD.
+interface LetterInfo { kind: "number" | "curious"; street: string | null; sender: AutoEmailSender | null; line: string | null; warm: "VIP" | "WARM" | null }
 function letterInfo(raw: unknown): LetterInfo | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const l = raw as Record<string, unknown>
@@ -80,6 +81,7 @@ function letterInfo(raw: unknown): LetterInfo | null {
     street: str(l.street, 160) || null,
     sender: letterSender(l.from, l.mailbox),
     line: str(l.line, 20) || null,
+    warm: l.warm === "VIP" || l.warm === "WARM" ? l.warm : null,
   }
 }
 
@@ -285,7 +287,7 @@ async function runIntake(a: IntakeArgs): Promise<void> {
   }
 
   const header = letter
-    ? `📝 <b>Letter page lead</b> — ${letter.kind === "curious" ? "curious what it's worth" : "wants a cash offer"}${returning ? " (already on your list)" : ""}`
+    ? `${letter.warm ? `<b>🔥 WARM LEAD${letter.warm === "VIP" ? " (VIP)" : ""}</b> · ` : ""}📝 <b>Letter page lead</b> — ${letter.kind === "curious" ? "curious what it's worth" : "wants a cash offer"}${returning ? " (already on your list)" : ""}`
     : `🌐 <b>New website lead</b> — ${esc(ABOUT_LABELS[about])}${returning ? " (already on your list)" : ""}`
   const lines = [
     header,
