@@ -67,7 +67,12 @@ export const ROUNDS = {
     defaultOpener: "Ryan here. We've traded emails about deals before, so I wanted to reach out before the holidays.",
   },
 }
-export const SIGNATURE = ["Ryan LaRocca", "LRG Homes", "(408) 458-5442", "lrghomes.com"]
+// The number = the agents line (Ryan 2026-12-08: one number on both agent
+// emails, "this will be how we track these going forward"). Calls and texts to
+// it land on the agent's Relationships card, tagged agents line, with alerts on
+// the campaign bot. Rows built before 12-8 had the business card line; the
+// unsent ones were switched in the table the same night.
+export const SIGNATURE = ["Ryan LaRocca", "LRG Homes", "(650) 910-4007", "lrghomes.com"]
 
 const OPENER_RULES = `You write ONE opening line for Ryan LaRocca's personal Christmas email to a real estate agent he has dealt with. Ryan is a South Bay (San Jose area) investor who buys houses that need work and 4-10 unit buildings. The line goes right after "Hi <first name>," and before "Merry Christmas!".
 

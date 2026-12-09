@@ -4,6 +4,9 @@ import { sendCampaignAlert } from "@/lib/campaignAlerts"
 import { openInboundCallTouch } from "@/lib/office-inbound"
 import { PROD_BASE, twimlAttr } from "@/lib/relationship-calls"
 import { AGENTS_LINE, describeAgent, findCampaignContactByPhone, resolveAgentContact } from "@/lib/agentsLineInbound"
+import { stopColdAfterReply } from "@/lib/campaignInbox"
+import { warmOnReply } from "@/lib/agentLadder"
+import type { SupabaseClient } from "@supabase/supabase-js"
 
 // Agents line (650) 910-4007 — inbound call webhook (Phase 5b of
 // briefs/EMAIL_DRIP_CAMPAIGN_2026-07-17.md; Relationships plumbing 2026-10-01).
@@ -43,6 +46,23 @@ async function lookupCallerName(digits10: string): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+// A call in counts as a reply, same as a text (2026-12-06) — Ryan 2026-12-08:
+// "if they're cold and they call me, they get moved to warm". Cold emails
+// stop, an unsorted or cold card warms to C. Best-effort: the call rings
+// either way. Returns the extra alert line ("" when nothing changed).
+async function treatCallAsReply(sb: SupabaseClient, campaignId: string | null, relationshipId: string | null): Promise<string> {
+  try {
+    if (campaignId) await stopColdAfterReply(sb, campaignId, "called the agents line: cold emails stop")
+    if (relationshipId) {
+      const warmed = await warmOnReply(sb, relationshipId)
+      if (warmed.from !== warmed.to) return "\n📇 Moved to warm (C). Cold emails stop."
+    }
+  } catch (e) {
+    console.error("[campaign-voice] reply follow-ups failed:", e instanceof Error ? e.message : String(e))
+  }
+  return ""
 }
 
 function xml(body: string): NextResponse {
@@ -103,7 +123,8 @@ export async function POST(request: NextRequest) {
       : { kind: "lead" as const }
     if (who.kind === "relationship") {
       const touchId = await openInboundCallTouch(sb, who, callSid, "agents line")
-      await sendCampaignAlert(sb, `📞 <b>Agents line ringing</b> — ${describeAgent(who)} ${fmtPhone(digits)} — relaying to your cell`, {
+      const extra = await treatCallAsReply(sb, campaign?.id ?? null, who.id)
+      await sendCampaignAlert(sb, `📞 <b>Agents line ringing</b> — ${describeAgent(who)} ${fmtPhone(digits)} — relaying to your cell${extra}`, {
         about: { kind: "relationship", relationshipId: who.id, phone: `+1${digits}`, line: "agents" },
       })
       if (touchId) return xml(cardDialTwiml(touchId, campaign?.id ?? null))
@@ -111,6 +132,7 @@ export async function POST(request: NextRequest) {
       return xml(plainDialTwiml())
     }
     if (campaign) {
+      await treatCallAsReply(sb, campaign.id, null)
       await sendCampaignAlert(sb, `📞 <b>Agents line ringing</b> — <b>${campaign.name ?? from}</b> ${fmtPhone(digits)} (after T${campaign.touch_number}) — relaying to your cell`)
     } else {
       const cnam = await lookupCallerName(digits)
