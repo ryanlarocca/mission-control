@@ -59,7 +59,12 @@ async function helperBot(text) {
 async function diskUtil(ref, pat) {
   const r = await fetch(`https://api.supabase.com/v1/projects/${ref}/config/disk/util`, { headers: { Authorization: `Bearer ${pat}` } })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  const m = (await r.json()).metrics ?? {}
+  const j = await r.json()
+  const m = j.metrics ?? {}
+  // Supabase can serve a frozen reading (seen 12-9 for an hour after the
+  // resize). Older than 3 h = no reading, not a fresh alarm.
+  const age = Date.now() - Date.parse(j.timestamp ?? "")
+  if (!(age < 3 * 3600 * 1000)) throw new Error(`stale reading from ${j.timestamp ?? "unknown time"}`)
   return { used: m.fs_used_bytes, size: m.fs_size_bytes }
 }
 
