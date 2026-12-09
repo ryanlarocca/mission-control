@@ -626,7 +626,7 @@ def snapshot_rows(group_cards, week, first_seen):
 
 
 def post_alert(env, text):
-    token = env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")
+    token = env.get("OPS_BOT_TOKEN") or env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")   # helper bot first (Ryan 12-9)
     chat = env.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
         print("alert not posted: CAMPAIGN_BOT_TOKEN/TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing")

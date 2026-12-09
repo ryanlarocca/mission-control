@@ -1401,7 +1401,7 @@ def load_env():
             with open(ep) as f:
                 env = dict((k, v.strip().strip("'\"")) for k, v in re.findall(r"^([A-Z0-9_]+)=(.*)$", f.read(), re.M))
             break
-    for k in ("LRG_SUPABASE_URL", "LRG_SUPABASE_SERVICE_KEY", "TELEGRAM_BOT_TOKEN", "CAMPAIGN_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FRED_API_KEY"):
+    for k in ("LRG_SUPABASE_URL", "LRG_SUPABASE_SERVICE_KEY", "OPS_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "CAMPAIGN_BOT_TOKEN", "TELEGRAM_CHAT_ID", "FRED_API_KEY"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
@@ -1436,8 +1436,8 @@ def sb_probe(sb, key, paths):
 
 
 def telegram_alert(env, text):
-    """Best-effort Telegram message (MarketingBot, same as the other launchd jobs)."""
-    token = env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")
+    """Best-effort Telegram message. Helper bot first (Ryan 12-9: anything not marketing goes there)."""
+    token = env.get("OPS_BOT_TOKEN") or env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")
     chat = env.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
         return False

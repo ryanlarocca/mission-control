@@ -331,7 +331,7 @@ def live_inputs(cfg, env, today):
 
 
 def post_card(env, text):
-    token = env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")    # Marketing bot first, as lib/campaignAlerts.ts
+    token = env.get("OPS_BOT_TOKEN") or env.get("CAMPAIGN_BOT_TOKEN") or env.get("TELEGRAM_BOT_TOKEN")    # helper bot first (Ryan 12-9: not marketing)
     chat = env.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
         return False, "CAMPAIGN_BOT_TOKEN/TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing"
