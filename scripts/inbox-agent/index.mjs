@@ -79,7 +79,7 @@ import {
 } from "./env.mjs"
 import { addLabel, getAttachmentBytes, getMessage, gmailClient, listMessageIds, sentSince } from "./gmail.mjs"
 import { childFolderByPrefix, downloadFile, driveClient, findExtraRoots, findFileByName, findRoot, folderPathOf, folderTree, getFile, listChildren, moveFile, propertyFolders, renameFile, resolvePath, updateFileContent, uploadFile, walkFolder } from "./drive.mjs"
-import { esc, opsSend, tgClearButtons, tgEditText, tgSend, tgSendDocument } from "./telegram.mjs"
+import { esc, helperBot, opsSend, tgBotColumn, tgClearButtons, tgEditText, tgSend, tgSendDocument } from "./telegram.mjs"
 import { advisorSummary, fixRlsDisabled, isSupabaseSecurityAlert } from "./supabase-advisor.mjs"
 import {
   CLASSIFY_SYSTEM, FILING_SYSTEM, RULES_SYSTEM, SCREEN_SYSTEM, SONNET, VERIFY_SYSTEM,
@@ -1120,11 +1120,11 @@ async function handleSupabaseAlert(ctx, msg) {
   }
   // Earlier copies of this email became loops before the auto-fix existed;
   // retire them all once the advisor is clean.
-  const { data: loops } = await sb().from("inbox_loops").select("id, tg_message_id").eq("counterparty_email", msg.from.email).in("status", ["open", "snoozed", "acknowledged"]).limit(20)
+  const { data: loops } = await sb().from("inbox_loops").select("id, tg_message_id, tg_bot").eq("counterparty_email", msg.from.email).in("status", ["open", "snoozed", "acknowledged"]).limit(20)
   if (!needsRyan) {
     for (const l of loops || []) {
       await sb().from("inbox_loops").update({ status: "resolved_by_event", resolved_at: isoNow() }).eq("id", l.id)
-      if (l.tg_message_id) await tgClearButtons(l.tg_message_id)
+      if (l.tg_message_id) await tgClearButtons(l.tg_message_id, l.tg_bot)
     }
   } else if (!(loops || []).length) {
     await sb().from("inbox_loops").insert({
@@ -2604,20 +2604,22 @@ async function upsertLoop(ctx, msg, cls, kind) {
       esc(ask),
       `“${esc(shortSubject(msg.subject))}”${cls.property?.label ? ` · ${esc(cls.property.label)}` : ""}`,
     ].join("\n")
-    const mid = await tgSend(text, { rows: [[{ text: "✓ Done", data: `ix:ld:${data.id}` }, { text: "⏰ Snooze 2d", data: `ix:lz:${data.id}` }]] })
-    await sb().from("inbox_loops").update({ tg_message_id: mid, alerted_at: now }).eq("id", data.id)
+    // Loop cards come from the helper bot since 2026-12-09 (not marketing).
+    const bot = helperBot()
+    const mid = await tgSend(text, { rows: [[{ text: "✓ Done", data: `ix:ld:${data.id}` }, { text: "⏰ Snooze 2d", data: `ix:lz:${data.id}` }]], bot })
+    await sb().from("inbox_loops").update({ tg_message_id: mid, tg_bot: tgBotColumn(bot), alerted_at: now }).eq("id", data.id)
   }
 }
 async function resolveSignatureLoops(msg) {
   if (DRY) return
   // Ryan 2026-10-12: also closes loops whose subject still carries a leading
   // "Completed:" (every stacked prefix is stripped before comparing).
-  const { data: sig } = await sb().from("inbox_loops").select("id, subject, tg_message_id").eq("category", "signature").in("status", LOOP_ACTIVE_STATUSES).limit(50)
+  const { data: sig } = await sb().from("inbox_loops").select("id, subject, tg_message_id, tg_bot").eq("category", "signature").in("status", LOOP_ACTIVE_STATUSES).limit(50)
   for (const l of sig || []) {
     if (envelopeMatches(l.subject, msg.subject)) {
       log(`loop resolved by completion: ${l.id} (${shortSubject(l.subject, 50)})`)
       await sb().from("inbox_loops").update({ status: "resolved_by_event", resolved_at: isoNow() }).eq("id", l.id)
-      await tgClearButtons(l.tg_message_id)
+      await tgClearButtons(l.tg_message_id, l.tg_bot)
     }
   }
 }
@@ -2627,7 +2629,7 @@ async function sentFor(ctx) {
   return ctx.sent
 }
 async function resolveLoops(ctx) {
-  const { data: open } = await sb().from("inbox_loops").select("id, thread_id, counterparty_email, created_at, message_at, loop_key, tg_message_id, status, snooze_until").in("status", LOOP_ACTIVE_STATUSES).limit(500)
+  const { data: open } = await sb().from("inbox_loops").select("id, thread_id, counterparty_email, created_at, message_at, loop_key, tg_message_id, tg_bot, status, snooze_until").in("status", LOOP_ACTIVE_STATUSES).limit(500)
   if (!open?.length) return
   const sent = await sentFor(ctx)
   const now = isoNow()
@@ -2644,7 +2646,7 @@ async function resolveLoops(ctx) {
     if (how) {
       if (!DRY) {
         await sb().from("inbox_loops").update({ status: "resolved_by_reply", resolved_at: now }).eq("id", l.id)
-        await tgClearButtons(l.tg_message_id)
+        await tgClearButtons(l.tg_message_id, l.tg_bot)
       }
       log(`loop resolved by reply (same ${how}): ${l.id}`)
     }
@@ -2700,7 +2702,7 @@ async function resolveByCompletion(ctx, event, msg) {
     log(`loop resolved by completion (${event.vendor} ${event.kind}${event.property ? ` · ${event.property}` : ""}): ${l.id} (${shortSubject(l.subject, 50)})`)
     if (DRY) continue
     await sb().from("inbox_loops").update({ status: "resolved_by_event", resolved_at: isoNow() }).eq("id", l.id)
-    if (l.tg_message_id) await tgClearButtons(l.tg_message_id)
+    if (l.tg_message_id) await tgClearButtons(l.tg_message_id, l.tg_bot)
   }
   const since = new Date(Date.now() - 10 * 86_400_000).toISOString()
   const { data: rows } = await sb().from("inbox_messages").select("gmail_id, thread_id, sender, subject, classification").gte("internal_date", since).neq("gmail_id", msg.id).order("internal_date", { ascending: false }).limit(400)
@@ -3000,7 +3002,10 @@ async function maybeDigest(ctx, force = false) {
   }
   if (ctx.driveErr) lines.push(`\n⚠️ Drive isn't reachable yet: ${esc(ctx.driveErr)}`)
   const briefRows = looseEnds.length ? [[{ text: "🧹 Clear unanswered", data: `ix:uc:${date}` }]] : []
-  await tgSend(lines.join("\n"), { rows: briefRows, dryRun: DRY })
+  // The brief, its event cards and its open-loop cards come from the helper
+  // bot since 2026-12-09 (Ryan: the Marketing bot is for marketing only).
+  const bot = helperBot()
+  await tgSend(lines.join("\n"), { rows: briefRows, dryRun: DRY, bot })
   await postEventCards(events.newRows, DRY).catch((e) => warn("digest: event cards failed:", e.message))
   if (!DRY) await clearBounceQueue(cardBounces.keys).catch((e) => warn("digest: card bounce queue not cleared:", e.message))
   if (!DRY) {
@@ -3012,22 +3017,22 @@ async function maybeDigest(ctx, force = false) {
     // nag (resurfacing once the day before its due date), ⏰ Snooze 2d defers.
     for (const l of open.slice(0, 6)) {
       const card = `${l.priority === "high" ? "🔴" : "•"} <b>${esc(l.counterparty)}</b> — ${esc(l.ask)}${l.due_on ? ` · due ${esc(l.due_on)}` : ""}`
-      const mid = await tgSend(card, { rows: [[
+      const mid = await tgSend(card, { bot, rows: [[
         { text: "✓ Done", data: `ix:ld:${l.id}` },
         { text: "👀 Got it", data: `ix:la:${l.id}` },
         { text: "⏰ Snooze 2d", data: `ix:lz:${l.id}` },
       ]] })
-      await sb().from("inbox_loops").update({ tg_message_id: mid, last_digest_at: isoNow() }).eq("id", l.id)
+      await sb().from("inbox_loops").update({ tg_message_id: mid, tg_bot: tgBotColumn(bot), last_digest_at: isoNow() }).eq("id", l.id)
     }
     // Part H: the one question for each portal ask — same card, then `asked` so it is never raised again.
     for (const l of portalAsks.slice(0, 8)) {
       const card = `❔ <b>${esc(l.counterparty)}</b> — ${esc(l.ask)}${l.due_on ? ` · due ${esc(l.due_on)}` : ""}\n<i>Can't tell from email whether this is done.</i>`
-      const mid = await tgSend(card, { rows: [[
+      const mid = await tgSend(card, { bot, rows: [[
         { text: "✓ Done", data: `ix:ld:${l.id}` },
         { text: "👀 Got it", data: `ix:la:${l.id}` },
         { text: "⏰ Snooze 2d", data: `ix:lz:${l.id}` },
       ]] })
-      await sb().from("inbox_loops").update({ status: "asked", snooze_until: null, tg_message_id: mid, last_digest_at: isoNow() }).eq("id", l.id)
+      await sb().from("inbox_loops").update({ status: "asked", snooze_until: null, tg_message_id: mid, tg_bot: tgBotColumn(bot), last_digest_at: isoNow() }).eq("id", l.id)
       log(`loop asked once (portal): ${l.id} (${shortSubject(l.subject, 50)})`)
     }
   }

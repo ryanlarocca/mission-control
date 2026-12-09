@@ -198,7 +198,8 @@ export interface CheckpointWriter {
   insertCheckpoint(row: Omit<Checkpoint, "id" | "created_at">): Promise<string>
   insertWeightMove(row: Omit<WeightMove, "id">): Promise<void>
   updateClaims(rows: Claim[]): Promise<void>
-  setTelegramMessageId(checkpointId: string, messageId: number): Promise<void>
+  /** messageId: a number (Marketing bot) or a tgMessageKey string ("h:<id>", helper bot). */
+  setTelegramMessageId(checkpointId: string, messageId: number | string): Promise<void>
   markTripwiresReviewed(ids: (string | number)[], at: string): Promise<void>
 }
 
@@ -244,7 +245,9 @@ export function supabaseWriter(sb: SupabaseClient): CheckpointWriter {
 
 /** Disagree reply → ryan_note on the checkpoint whose card it answers.
  *  Appends (dated) when a note already exists. Returns the checkpoint date. */
-export async function storeRyanNote(sb: SupabaseClient, cardMessageId: number, note: string): Promise<string | null> {
+/** `cardMessageId` = the card's stored key: the bare message id for a
+ *  Marketing-bot card, "h:<id>" for a helper-bot card (lib/tgBots). */
+export async function storeRyanNote(sb: SupabaseClient, cardMessageId: number | string, note: string): Promise<string | null> {
   const { data, error } = await sb.from("cycle_checkpoints").select("id, date, ryan_note").eq("telegram_message_id", String(cardMessageId)).maybeSingle()
   if (error || !data) return null
   const row = data as { id: string; date: string; ryan_note: string | null }

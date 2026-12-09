@@ -33,8 +33,8 @@ export interface ReviewDeps {
   /** Returns the model's raw text for (system, prompt). Required when the model is used. */
   callModel?: (system: string, prompt: string) => Promise<string>
   writer?: CheckpointWriter
-  /** Posts the card; returns the Telegram message id. */
-  sendCard?: (card: Card) => Promise<number | null>
+  /** Posts the card; returns the stored key of the sent card: a number (Marketing bot) or "h:<id>" (helper bot, lib/tgBots). */
+  sendCard?: (card: Card) => Promise<number | string | null>
 }
 
 export interface PlannedRows {
@@ -80,7 +80,7 @@ export interface ReviewResult {
   rows: PlannedRows | null
   card: Card | null
   checkpointId: string | null
-  telegramMessageId: number | null
+  telegramMessageId: number | string | null
 }
 
 export const DRY_RUN_CHECKPOINT_ID = "00000000-0000-0000-0000-000000000000"
@@ -321,7 +321,7 @@ export async function runReview(opts: ReviewOptions, deps: ReviewDeps): Promise<
     })
 
   let checkpointId = DRY_RUN_CHECKPOINT_ID
-  let telegramMessageId: number | null = null
+  let telegramMessageId: number | string | null = null
   if (!dryRun) {
     if (!deps.writer) throw new Error("write requested but no writer dependency was provided")
     checkpointId = await deps.writer.insertCheckpoint(checkpoint)
@@ -363,10 +363,15 @@ export async function runReview(opts: ReviewOptions, deps: ReviewDeps): Promise<
   }
 }
 
-/** Sends the card from the Marketing bot (same channel as the lead-status digest). */
-export async function sendCardToTelegram(card: Card): Promise<number | null> {
-  const { leadAlertBotToken } = await import("@/lib/leads")
-  const token = leadAlertBotToken()
+/** Sends the card from the helper bot (@LRGHelperBot, 2026-12-09 — Ryan: the
+ *  Marketing bot is for marketing only). Its ✋ Disagree tap and the typed
+ *  note reach /api/campaign/telegram through the side agent. Returns the
+ *  card's key ("h:<id>"; a bare id if OPS_BOT_TOKEN isn't set and it went
+ *  out on the Marketing bot). */
+export async function sendCardToTelegram(card: Card): Promise<string | null> {
+  const { sendingBot, tgBotToken, tgMessageKey } = await import("@/lib/tgBots")
+  const bot = sendingBot("helper")
+  const token = tgBotToken(bot)
   const chatId = process.env.TELEGRAM_CHAT_ID
   if (!token || !chatId) throw new Error("Telegram bot token / chat id missing")
   const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -376,5 +381,6 @@ export async function sendCardToTelegram(card: Card): Promise<number | null> {
   })
   const body = (await res.json().catch(() => null)) as { ok?: boolean; result?: { message_id?: number }; description?: string } | null
   if (!res.ok || !body?.ok) throw new Error(`Telegram ${res.status}: ${body?.description ?? "send failed"}`)
-  return body.result?.message_id ?? null
+  const id = body.result?.message_id
+  return typeof id === "number" ? tgMessageKey(bot, id) : null
 }

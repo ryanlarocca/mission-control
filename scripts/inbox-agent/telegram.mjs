@@ -1,10 +1,29 @@
-// Inbox Agent — Telegram sender (Marketing bot, same token fallback as every
-// other alert). HTML parse mode with a plain-text retry, inline keyboards,
-// and document upload for the rules file.
+// Inbox Agent — Telegram sender. HTML parse mode with a plain-text retry,
+// inline keyboards, and document upload for the rules file.
+//
+// Two bots (2026-12-09, Ryan: "The Marketing bot is for marketing only"):
+// `bot: "helper"` sends from @LRGHelperBot (OPS_BOT_TOKEN) — the morning
+// brief, its open-loop cards and the event-watcher cards; everything else
+// still goes out from the Marketing bot. A bot can only edit / reply to its
+// own messages, so rows that keep a tg_message_id also keep tg_bot
+// ('helper' | null) and every edit / reply passes it back here. Taps on
+// helper cards reach Mission Control through the side agent.
 import { warn } from "./env.mjs"
 
-function token() {
-  return process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+function token(bot = "marketing") {
+  return bot === "helper"
+    ? process.env.OPS_BOT_TOKEN || process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+    : process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+}
+
+/** The bot helper-bound cards really go out on — "helper" only once
+ *  OPS_BOT_TOKEN is set — and so the tg_bot value to store with them
+ *  ("helper" | null). Same rule as lib/tgBots sendingBot. */
+export function helperBot() {
+  return process.env.OPS_BOT_TOKEN ? "helper" : "marketing"
+}
+export function tgBotColumn(bot) {
+  return bot === "helper" ? "helper" : null
 }
 function chatId() {
   return process.env.TELEGRAM_CHAT_ID
@@ -14,8 +33,8 @@ export function esc(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }
 
-async function call(method, body) {
-  const t = token()
+async function call(method, body, bot = "marketing") {
+  const t = token(bot)
   if (!t || !chatId()) {
     warn("telegram not configured (CAMPAIGN_BOT_TOKEN/TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID)")
     return null
@@ -45,7 +64,7 @@ export function tgKeyboard(rows) {
 }
 
 /** rows = [[{text,data} | {text,url}], ...]. Returns message_id or null. */
-export async function tgSend(text, { rows = [], replyTo = null, html = true, dryRun = false } = {}) {
+export async function tgSend(text, { rows = [], replyTo = null, html = true, dryRun = false, bot = "marketing" } = {}) {
   if (dryRun) {
     console.log("---- TELEGRAM (dry run) ----\n" + text + (rows.length ? "\nbuttons: " + JSON.stringify(rows) : ""))
     return null
@@ -53,9 +72,9 @@ export async function tgSend(text, { rows = [], replyTo = null, html = true, dry
   const reply_markup = rows.length ? tgKeyboard(rows) : undefined
   const base = { text: text.slice(0, 4000), reply_markup, disable_web_page_preview: true }
   if (replyTo) Object.assign(base, { reply_to_message_id: replyTo, allow_sending_without_reply: true })
-  let out = await call("sendMessage", html ? { ...base, parse_mode: "HTML" } : base)
+  let out = await call("sendMessage", html ? { ...base, parse_mode: "HTML" } : base, bot)
   if (html && out && !out.ok) {
-    out = await call("sendMessage", { ...base, text: base.text.replace(/<[^>]+>/g, "") })
+    out = await call("sendMessage", { ...base, text: base.text.replace(/<[^>]+>/g, "") }, bot)
   }
   return out?.result?.message_id ?? null
 }
@@ -102,9 +121,10 @@ export async function tgEditText(messageId, text, { rows = [], dryRun = false } 
   return out?.ok ? messageId : null
 }
 
-export async function tgClearButtons(messageId) {
+/** `bot` = the bot that sent the card (the row's tg_bot: "helper" or null). */
+export async function tgClearButtons(messageId, bot = "marketing") {
   if (!messageId) return
-  await call("editMessageReplyMarkup", { message_id: messageId, reply_markup: { inline_keyboard: [] } })
+  await call("editMessageReplyMarkup", { message_id: messageId, reply_markup: { inline_keyboard: [] } }, bot === "helper" ? "helper" : "marketing")
 }
 
 /** Upload a text/markdown file. Returns message_id or null. */

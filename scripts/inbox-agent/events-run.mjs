@@ -11,7 +11,7 @@ import { ImapFlow } from "imapflow"
 import { MAILBOX, getSetting, log, ptParts, sb, setSetting, warn } from "./env.mjs"
 import { getAttachmentBytes, getMessage, htmlToText, listMessageIds, parseAddress } from "./gmail.mjs"
 import { SONNET, completeJson } from "./llm.mjs"
-import { esc, tgSend } from "./telegram.mjs"
+import { esc, helperBot, tgBotColumn, tgSend } from "./telegram.mjs"
 import {
   briefLines, calendarDescription, calendarMatches, calendarSummary, calendarWindow, cardButtons, cardText,
   detailsHash, eventPrompt, eventSystem, matchEvent, organizerFamily, prefilter, verdictFor,
@@ -339,11 +339,11 @@ export async function applyEventDecisions({ dry = false } = {}) {
     try {
       const r = await createCalendarEvent(ev)
       if (!dry) await sb().from("inbox_events").update({ status: "added", calendar_event_id: r.id, calendar_link: r.htmlLink, resolved_at: isoNow(), updated_at: isoNow() }).eq("id", ev.id)
-      await tgSend(`📅 Added <b>${esc(ev.name)}</b> — ${esc(fmtWhenSafe(ev))}${r.assumedTime ? " (no time in the email, 6 PM assumed)" : ""}${r.htmlLink ? `\n<a href="${r.htmlLink}">open in Calendar</a>` : ""}`, { replyTo: ev.tg_message_id, dryRun: dry })
+      await tgSend(`📅 Added <b>${esc(ev.name)}</b> — ${esc(fmtWhenSafe(ev))}${r.assumedTime ? " (no time in the email, 6 PM assumed)" : ""}${r.htmlLink ? `\n<a href="${r.htmlLink}">open in Calendar</a>` : ""}`, { replyTo: ev.tg_message_id, dryRun: dry, bot: ev.tg_bot === "helper" ? "helper" : "marketing" })
     } catch (e) {
       warn(`event: calendar add ${ev.id} failed:`, e.message)
       if (!dry) await sb().from("inbox_events").update({ status: "alerted", updated_at: isoNow() }).eq("id", ev.id)
-      await tgSend(`⚠️ Couldn't add <b>${esc(ev.name)}</b> to the calendar — ${esc(e.message)}. Tap 📅 again to retry.`, { replyTo: ev.tg_message_id, dryRun: dry })
+      await tgSend(`⚠️ Couldn't add <b>${esc(ev.name)}</b> to the calendar — ${esc(e.message)}. Tap 📅 again to retry.`, { replyTo: ev.tg_message_id, dryRun: dry, bot: ev.tg_bot === "helper" ? "helper" : "marketing" })
     }
   }
 }
@@ -384,10 +384,14 @@ export async function eventBrief({ dry = false } = {}) {
   return { lines: briefLines({ fresh: newRows, onCalendar, changed: changed || [] }), newRows }
 }
 
-/** After the brief: one card per new event. */
+/** After the brief: one card per new event. From the helper bot since
+ *  2026-12-09 (calendar ≠ marketing); tg_bot records which bot sent it so the
+ *  📅 Added / ⚠️ follow-ups reply from the same bot (cards sent earlier keep
+ *  tg_bot null → the Marketing bot). */
 export async function postEventCards(rows, dry = false) {
+  const bot = helperBot()
   for (const ev of rows || []) {
-    const mid = await tgSend(cardText(ev), { rows: cardButtons(ev), dryRun: dry })
-    if (!dry) await sb().from("inbox_events").update({ status: "alerted", tg_message_id: mid, alerted_at: isoNow(), updated_at: isoNow() }).eq("id", ev.id)
+    const mid = await tgSend(cardText(ev), { rows: cardButtons(ev), dryRun: dry, bot })
+    if (!dry) await sb().from("inbox_events").update({ status: "alerted", tg_message_id: mid, tg_bot: tgBotColumn(bot), alerted_at: isoNow(), updated_at: isoNow() }).eq("id", ev.id)
   }
 }

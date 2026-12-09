@@ -60,6 +60,8 @@ import { LEAD_CALL_CB_PREFIX } from "@/lib/websiteLead"
 import { DEAL_CB_PREFIX } from "@/lib/dealTracker"
 import { LADDER_CB_PREFIX, LADDER_LABEL, ladderButtons, parseLadderCallback, setLadder } from "@/lib/agentLadder"
 import { handleDealCallback, handleDealDraftReply } from "@/lib/dealTrackerTelegram"
+import { tgBotToken, tgMessageKey, type TgBot } from "@/lib/tgBots"
+import { AsyncLocalStorage } from "node:async_hooks"
 
 // Dedicated campaign-bot webhook — the ZERO-TOKEN action path (2026-07-23,
 // Ryan: "get the thinking time down... maybe even no tokens"). The campaign
@@ -96,14 +98,17 @@ type TgMessage = {
   /** present on callback_query.message — the buttons the tapped message carries */
   reply_markup?: { inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>> }
 }
+type TgCallback = { id?: string; data: string; message?: TgMessage; from?: { id?: number } }
 type TgUpdate = {
   update_id?: number
   message?: TgMessage
   callback_query?: { id?: string; data?: string; message?: TgMessage; from?: { id?: number } }
 }
 
-const seen = new Map<number, number>()
-function isDup(id: number): boolean {
+// Update ids are per bot — key them "<bot>:<id>" so a helper-bot update never
+// shadows a Marketing-bot one.
+const seen = new Map<string, number>()
+function isDup(id: string): boolean {
   const now = Date.now()
   for (const k of Array.from(seen.keys())) if (now - (seen.get(k) ?? 0) > 5 * 60_000) seen.delete(k)
   if (seen.has(id)) return true
@@ -111,8 +116,18 @@ function isDup(id: number): boolean {
   return false
 }
 
+// Which bot this request answers as (2026-12-09). The Marketing bot's own
+// webhook = "marketing"; an update the side agent forwards from the helper
+// bot (@LRGHelperBot, long-polled on the mini) runs inside
+// botScope.run("helper") so every tg() call below — answers, edits, replies,
+// file downloads — goes out with the helper token. Only this route's tg()
+// reads it; lib senders pick their bot explicitly.
+const botScope = new AsyncLocalStorage<TgBot>()
+function currentBot(): TgBot {
+  return botScope.getStore() ?? "marketing"
+}
 function botToken(): string | undefined {
-  return process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  return tgBotToken(currentBot())
 }
 
 async function tg(
@@ -575,6 +590,156 @@ async function legacyRelationshipSubject(text: string): Promise<AlertSubject | n
 // What a bare "Draft:" means: write the reply the message plainly calls for.
 const BLANK_DRAFT_GIST = "No specific guidance from Ryan. Read their latest message and write the natural, obvious next reply in his voice: answer what they asked or said, move the conversation forward, and don't invent any facts, numbers or commitments."
 
+// Market-cycle Disagree note: a reply to the ✋ prompt (or to the card
+// itself, or typed right after the tap) → ryan_note on that checkpoint.
+// true = handled.
+async function cycleNoteReply(
+  chatId: number,
+  msg: TgMessage,
+  body: string,
+  repliedText: string,
+  repliedTgId: number,
+  openPrompt: { promptMid: number; cardMid: number } | null
+): Promise<boolean> {
+  if (!(/^✋ What's off with the market-cycle checkpoint|^📊 Market cycle —/.test(repliedText) || openPrompt)) return false
+  const bot = currentBot()
+  const cardMid = openPrompt?.cardMid ?? (await cardForReplyPrompt(repliedTgId, bot).catch(() => null)) ?? repliedTgId
+  const date = await storeRyanNote(getLeadsClient(), tgMessageKey(bot, cardMid), body).catch((e) => {
+    console.error("[cycle] storeRyanNote:", e instanceof Error ? e.message : String(e))
+    return null
+  })
+  if (!date) return false
+  await tg("sendMessage", { chat_id: chatId, text: `📝 Noted on the ${date} checkpoint — it goes in front of the next review.`, reply_to_message_id: msg.message_id })
+  return true
+}
+
+// Inbox Agent message (filing proposal / interview question / rules doc /
+// open loop / deal screen): the reply is a correction or an answer, never
+// something to send. true = handled.
+async function inboxReply(chatId: number, msg: TgMessage, body: string, repliedTgId: number): Promise<boolean> {
+  const inboxRef = await findInboxByTgMessage(repliedTgId, currentBot())
+  if (!inboxRef) return false
+  // A question ("what did Lisa say about the per diem?") is answered from
+  // the thread; a deal follow-up after 👀 gets Sonnet + the OM; anything
+  // else is a correction/answer. Slow paths ack first and finish in
+  // waitUntil so Telegram never re-delivers the update.
+  const isQuestion = looksLikeQuestion(body) && !/^(done|snooze)\b/i.test(body)
+  const slow = isQuestion || inboxRef.kind === "screen" || inboxRef.kind === "draft"
+  if (slow) await tg("sendMessage", { chat_id: chatId, text: inboxRef.kind === "draft" && !isQuestion ? "✍️ Redrafting…" : inboxRef.kind === "screen" && !isQuestion ? "🔎 Digging in…" : "🔎 Checking the thread…", reply_to_message_id: msg.message_id })
+  const job = (async () => {
+    const answer = isQuestion ? await answerInboxQuestion(inboxRef, body) : await recordInboxReply(inboxRef, body)
+    await tg("sendMessage", { chat_id: chatId, text: answer, reply_to_message_id: msg.message_id, disable_web_page_preview: true })
+    if (!isQuestion && inboxRef.kind === "interview") waitUntil(advanceSetup().catch((e) => console.error("[inbox] advanceSetup:", e instanceof Error ? e.message : String(e))))
+  })()
+  if (slow) {
+    waitUntil(job.catch(async (e) => {
+      await tg("sendMessage", { chat_id: chatId, text: `⚠️ Couldn't answer — ${e instanceof Error ? e.message : String(e)}`, reply_to_message_id: msg.message_id })
+    }))
+  } else await job
+  return true
+}
+
+// Market-cycle card ✋ Disagree (briefs/BRIEF_MARKET_CYCLE_TRACKER_2026-11-01.md
+// §3.5): a force-reply prompt bound to the card; the typed answer lands
+// on the checkpoint as ryan_note (reply branch below).
+async function cycleDisagreeTap(cb: TgCallback, chatId: number): Promise<void> {
+  const id = cb.data.slice(CYCLE_DISAGREE_PREFIX.length)
+  const cp = /^[0-9a-f-]{36}$/.test(id) ? await checkpointById(getLeadsClient(), id).catch(() => null) : null
+  await tg("answerCallbackQuery", { callback_query_id: cb.id, text: cp ? "Tell me what's off" : "⚠️ Checkpoint not found" })
+  const cardMid = cb.message?.message_id
+  if (cp && typeof cardMid === "number") {
+    const sent = await tg("sendMessage", {
+      chat_id: chatId,
+      text: `✋ What's off with the market-cycle checkpoint of ${cp.date}? Your note is stored on it and shown at the next review.`,
+      reply_to_message_id: cardMid,
+      reply_markup: { force_reply: true, input_field_placeholder: "What's off?" },
+    })
+    const promptMid = sent?.result?.message_id
+    if (typeof promptMid === "number") await bindReplyPrompt(promptMid, cardMid, currentBot()).catch((e) => console.error("[cycle] bindReplyPrompt:", e instanceof Error ? e.message : String(e)))
+  }
+}
+
+// Inbox Agent (2026-09-24): filing approvals, interview answers, open
+// loops, deal screens. Supabase-only here; the Mac mini worker executes.
+async function inboxTap(cb: TgCallback, chatId: number | undefined): Promise<void> {
+  // ✉️ Reply on a deal card: Sonnet + the thread takes 10-30 s — ack now,
+  // draft in the background, post the draft card with Send/Edit/Dismiss.
+  const sr = /^ix:sr:([0-9a-f-]{36})$/.exec(cb.data)
+  if (sr) {
+    await tg("answerCallbackQuery", { callback_query_id: cb.id, text: "Drafting…" })
+    await tg("sendMessage", { chat_id: chatId, text: "✍️ Drafting a reply in your voice…", reply_to_message_id: cb.message?.message_id })
+    waitUntil(draftDealReply(sr[1]).then(async (out) => {
+      if (!out.ok) await tg("sendMessage", { chat_id: chatId, text: `⚠️ Couldn't draft — ${out.error}`, reply_to_message_id: cb.message?.message_id })
+    }))
+    return
+  }
+  const out = await handleInboxCallback(cb.data)
+  // Setup answers advance the queue right away (next question, or the
+  // convention write-up in the background) instead of waiting for the
+  // worker's 5-minute pass.
+  if (/^ix:i[os]:/.test(cb.data)) waitUntil(advanceSetup().catch((e) => console.error("[inbox] advanceSetup:", e instanceof Error ? e.message : String(e))))
+  await tg("answerCallbackQuery", { callback_query_id: cb.id, text: out.toast })
+  if (out.clearButtons) {
+    await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: cb.message?.message_id, reply_markup: { inline_keyboard: [] } })
+  }
+  if (out.text) {
+    const sent = await tg("sendMessage", {
+      chat_id: chatId,
+      text: out.text,
+      reply_to_message_id: cb.message?.message_id,
+      ...(out.buttons ? { reply_markup: { inline_keyboard: out.buttons.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
+      // force_reply: the phone opens the reply box on this prompt by itself;
+      // bindReplyPrompt ties the prompt back to the card (2026-10-18).
+      ...(out.promptReply ? { reply_markup: { force_reply: true, input_field_placeholder: out.promptReply.slice(0, 64) } } : {}),
+    })
+    const promptMid = sent?.result?.message_id
+    const cardMid = cb.message?.message_id
+    if (out.promptReply && typeof promptMid === "number" && typeof cardMid === "number") {
+      await bindReplyPrompt(promptMid, cardMid, currentBot()).catch((e) => console.error("[inbox] bindReplyPrompt:", e instanceof Error ? e.message : String(e)))
+    }
+  }
+}
+
+// Helper-bot (@LRGHelperBot) updates the side agent forwards (2026-12-09).
+// Only the flows of the cards the helper bot sends: inbox-agent taps (morning
+// brief 🧹, open-loop cards, event cards), the market-cycle ✋ Disagree, and
+// typed answers to those cards / their prompts. Runs inside
+// botScope.run("helper"), so every reply goes out from the helper bot.
+// Anything else → handled: false and the side agent answers it itself
+// ("mini status", "status", …). Never reaches the lead-texting branches.
+async function handleHelperUpdate(update: TgUpdate): Promise<NextResponse> {
+  const done = (handled: boolean) => NextResponse.json({ ok: true, handled })
+  const allowedChat = process.env.TELEGRAM_CHAT_ID
+  const cb = update.callback_query
+  if (cb?.data) {
+    const chatId = cb.message?.chat?.id
+    if (allowedChat && String(chatId) !== String(allowedChat)) return done(true)
+    if (cb.data.startsWith(CYCLE_DISAGREE_PREFIX) && typeof chatId === "number") {
+      await cycleDisagreeTap(cb as TgCallback, chatId)
+      return done(true)
+    }
+    if (cb.data.startsWith(INBOX_CB_PREFIX)) {
+      await inboxTap(cb as TgCallback, chatId)
+      return done(true)
+    }
+    await tg("answerCallbackQuery", { callback_query_id: cb.id, text: "That button doesn't work from the helper bot." })
+    return done(true)
+  }
+  const msg = update.message
+  const chatId = msg?.chat?.id
+  if (!msg || typeof chatId !== "number") return done(false)
+  if (allowedChat && String(chatId) !== String(allowedChat)) return done(true)
+  const body = (msg.text || "").trim()
+  if (!body) return done(false)
+  const repliedText = msg.reply_to_message?.text || msg.reply_to_message?.caption || ""
+  const openPrompt = typeof msg.reply_to_message?.message_id === "number" ? null : await takeOpenReplyPrompt("helper").catch(() => null)
+  const repliedTgId = msg.reply_to_message?.message_id ?? openPrompt?.cardMid
+  if (typeof repliedTgId !== "number") return done(false)
+  if (await cycleNoteReply(chatId, msg, body, repliedText, repliedTgId, openPrompt)) return done(true)
+  if (await inboxReply(chatId, msg, body, repliedTgId)) return done(true)
+  return done(false)
+}
+
 export async function POST(request: Request) {
   const secret = process.env.CAMPAIGN_TG_SECRET
   if (!secret) {
@@ -591,7 +756,11 @@ export async function POST(request: Request) {
   } catch {
     return NextResponse.json({ ok: true })
   }
-  if (typeof update.update_id === "number" && isDup(update.update_id)) return NextResponse.json({ ok: true })
+  // The side agent forwards helper-bot updates here with this header (same
+  // secret as Telegram's own webhook call, checked above).
+  const fromHelper = request.headers.get("x-lrg-bot") === "helper"
+  if (typeof update.update_id === "number" && isDup(`${fromHelper ? "helper" : "marketing"}:${update.update_id}`)) return NextResponse.json({ ok: true, handled: true })
+  if (fromHelper) return botScope.run("helper", () => handleHelperUpdate(update))
 
   const allowedChat = process.env.TELEGRAM_CHAT_ID
 
@@ -750,65 +919,12 @@ export async function POST(request: Request) {
       if (out.ok) await tg("sendMessage", { chat_id: chatId, text: `↩️ Undone — ${out.label}.`, reply_to_message_id: cb.message?.message_id })
       return NextResponse.json({ ok: true })
     }
-    // Market-cycle card ✋ Disagree (briefs/BRIEF_MARKET_CYCLE_TRACKER_2026-11-01.md
-    // §3.5): a force-reply prompt bound to the card; the typed answer lands
-    // on the checkpoint as ryan_note (reply branch below).
     if (cb.data.startsWith(CYCLE_DISAGREE_PREFIX) && typeof chatId === "number") {
-      const id = cb.data.slice(CYCLE_DISAGREE_PREFIX.length)
-      const cp = /^[0-9a-f-]{36}$/.test(id) ? await checkpointById(getLeadsClient(), id).catch(() => null) : null
-      await tg("answerCallbackQuery", { callback_query_id: cb.id, text: cp ? "Tell me what's off" : "⚠️ Checkpoint not found" })
-      const cardMid = cb.message?.message_id
-      if (cp && typeof cardMid === "number") {
-        const sent = await tg("sendMessage", {
-          chat_id: chatId,
-          text: `✋ What's off with the market-cycle checkpoint of ${cp.date}? Your note is stored on it and shown at the next review.`,
-          reply_to_message_id: cardMid,
-          reply_markup: { force_reply: true, input_field_placeholder: "What's off?" },
-        })
-        const promptMid = sent?.result?.message_id
-        if (typeof promptMid === "number") await bindReplyPrompt(promptMid, cardMid).catch((e) => console.error("[cycle] bindReplyPrompt:", e instanceof Error ? e.message : String(e)))
-      }
+      await cycleDisagreeTap(cb as TgCallback, chatId)
       return NextResponse.json({ ok: true })
     }
-    // Inbox Agent (2026-09-24): filing approvals, interview answers, open
-    // loops, deal screens. Supabase-only here; the Mac mini worker executes.
     if (cb.data.startsWith(INBOX_CB_PREFIX)) {
-      // ✉️ Reply on a deal card: Sonnet + the thread takes 10-30 s — ack now,
-      // draft in the background, post the draft card with Send/Edit/Dismiss.
-      const sr = /^ix:sr:([0-9a-f-]{36})$/.exec(cb.data)
-      if (sr) {
-        await tg("answerCallbackQuery", { callback_query_id: cb.id, text: "Drafting…" })
-        await tg("sendMessage", { chat_id: chatId, text: "✍️ Drafting a reply in your voice…", reply_to_message_id: cb.message?.message_id })
-        waitUntil(draftDealReply(sr[1]).then(async (out) => {
-          if (!out.ok) await tg("sendMessage", { chat_id: chatId, text: `⚠️ Couldn't draft — ${out.error}`, reply_to_message_id: cb.message?.message_id })
-        }))
-        return NextResponse.json({ ok: true })
-      }
-      const out = await handleInboxCallback(cb.data)
-      // Setup answers advance the queue right away (next question, or the
-      // convention write-up in the background) instead of waiting for the
-      // worker's 5-minute pass.
-      if (/^ix:i[os]:/.test(cb.data)) waitUntil(advanceSetup().catch((e) => console.error("[inbox] advanceSetup:", e instanceof Error ? e.message : String(e))))
-      await tg("answerCallbackQuery", { callback_query_id: cb.id, text: out.toast })
-      if (out.clearButtons) {
-        await tg("editMessageReplyMarkup", { chat_id: chatId, message_id: cb.message?.message_id, reply_markup: { inline_keyboard: [] } })
-      }
-      if (out.text) {
-        const sent = await tg("sendMessage", {
-          chat_id: chatId,
-          text: out.text,
-          reply_to_message_id: cb.message?.message_id,
-          ...(out.buttons ? { reply_markup: { inline_keyboard: out.buttons.map((r) => r.map((b) => ({ text: b.text, callback_data: b.data }))) } } : {}),
-          // force_reply: the phone opens the reply box on this prompt by itself;
-          // bindReplyPrompt ties the prompt back to the card (2026-10-18).
-          ...(out.promptReply ? { reply_markup: { force_reply: true, input_field_placeholder: out.promptReply.slice(0, 64) } } : {}),
-        })
-        const promptMid = sent?.result?.message_id
-        const cardMid = cb.message?.message_id
-        if (out.promptReply && typeof promptMid === "number" && typeof cardMid === "number") {
-          await bindReplyPrompt(promptMid, cardMid).catch((e) => console.error("[inbox] bindReplyPrompt:", e instanceof Error ? e.message : String(e)))
-        }
-      }
+      await inboxTap(cb as TgCallback, chatId)
       return NextResponse.json({ ok: true })
     }
     // Lead-line 📞 Call (website-lead alerts + ladder reminders, 2026-11-02):
@@ -1389,17 +1505,7 @@ export async function POST(request: Request) {
   if (typeof repliedTgId === "number") {
     // Market-cycle Disagree note: a reply to the ✋ prompt (or to the card
     // itself, or typed right after the tap) → ryan_note on that checkpoint.
-    if (/^✋ What's off with the market-cycle checkpoint|^📊 Market cycle —/.test(repliedText) || openPrompt) {
-      const cardMid = openPrompt?.cardMid ?? (await cardForReplyPrompt(repliedTgId).catch(() => null)) ?? repliedTgId
-      const date = await storeRyanNote(getLeadsClient(), cardMid, body).catch((e) => {
-        console.error("[cycle] storeRyanNote:", e instanceof Error ? e.message : String(e))
-        return null
-      })
-      if (date) {
-        await tg("sendMessage", { chat_id: chatId, text: `📝 Noted on the ${date} checkpoint — it goes in front of the next review.`, reply_to_message_id: msg.message_id })
-        return NextResponse.json({ ok: true })
-      }
-    }
+    if (await cycleNoteReply(chatId, msg, body, repliedText, repliedTgId, openPrompt)) return NextResponse.json({ ok: true })
     // Reply Planner draft (lead alert): the reply text is Ryan's "why" —
     // redraft with it and post v2. Checked first so the lead-phone branch
     // below never sends his note to the lead as a text.
@@ -1414,27 +1520,7 @@ export async function POST(request: Request) {
     // Inbox Agent message (filing proposal / interview question / rules doc /
     // open loop / deal screen): the reply is a correction or an answer, never
     // something to send. Same "check before the phone branch" rule.
-    const inboxRef = await findInboxByTgMessage(repliedTgId)
-    if (inboxRef) {
-      // A question ("what did Lisa say about the per diem?") is answered from
-      // the thread; a deal follow-up after 👀 gets Sonnet + the OM; anything
-      // else is a correction/answer. Slow paths ack first and finish in
-      // waitUntil so Telegram never re-delivers the update.
-      const isQuestion = looksLikeQuestion(body) && !/^(done|snooze)\b/i.test(body)
-      const slow = isQuestion || inboxRef.kind === "screen" || inboxRef.kind === "draft"
-      if (slow) await tg("sendMessage", { chat_id: chatId, text: inboxRef.kind === "draft" && !isQuestion ? "✍️ Redrafting…" : inboxRef.kind === "screen" && !isQuestion ? "🔎 Digging in…" : "🔎 Checking the thread…", reply_to_message_id: msg.message_id })
-      const job = (async () => {
-        const answer = isQuestion ? await answerInboxQuestion(inboxRef, body) : await recordInboxReply(inboxRef, body)
-        await tg("sendMessage", { chat_id: chatId, text: answer, reply_to_message_id: msg.message_id, disable_web_page_preview: true })
-        if (!isQuestion && inboxRef.kind === "interview") waitUntil(advanceSetup().catch((e) => console.error("[inbox] advanceSetup:", e instanceof Error ? e.message : String(e))))
-      })()
-      if (slow) {
-        waitUntil(job.catch(async (e) => {
-          await tg("sendMessage", { chat_id: chatId, text: `⚠️ Couldn't answer — ${e instanceof Error ? e.message : String(e)}`, reply_to_message_id: msg.message_id })
-        }))
-      } else await job
-      return NextResponse.json({ ok: true })
-    }
+    if (await inboxReply(chatId, msg, body, repliedTgId)) return NextResponse.json({ ok: true })
     const known = await findDraftByTgMessage(repliedTgId)
     if (known && (known.triage === "pending_copy" || known.triage.startsWith("copy_"))) {
       // Reply to a template-copy preview = template tweaks. Live pending

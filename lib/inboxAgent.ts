@@ -5,6 +5,7 @@ import { getLeadsClient } from "@/lib/leads"
 import { SONNET, completeText, extractJsonObject } from "@/lib/llm"
 import { INBOX_MAILBOX, fetchAttachment, fetchInboxMessage, fetchInboxThread, renderThread, searchInbox, sendThreadedReply } from "@/lib/inboxGmail"
 import { VOICE_SYSTEM } from "@/lib/reply/draft"
+import { tgMessageKey, type TgBot } from "@/lib/tgBots"
 // Shared with the Mac mini worker (plain ESM, no deps) so a link is judged the
 // same way here and there. Vercel only writes inbox_fetches rows — nothing in
 // lib/ ever launches a browser (briefs/BRIEF_INBOX_LINK_FETCH_2026-10-12.md §4).
@@ -103,63 +104,79 @@ async function promptMap(): Promise<Record<string, ReplyPrompt>> {
   const v = await getSetting("reply_prompts")
   return (v.map as Record<string, ReplyPrompt>) || {}
 }
-export async function bindReplyPrompt(promptMid: number, cardMid: number): Promise<void> {
+// Keys are tgMessageKey(bot, promptMid): bare numbers for the Marketing bot
+// (as always), "h:<id>" for the helper bot — the two chats number their
+// messages separately (2026-12-09).
+export async function bindReplyPrompt(promptMid: number, cardMid: number, bot: TgBot = "marketing"): Promise<void> {
   const map = await promptMap()
-  map[String(promptMid)] = { card: cardMid, at: new Date().toISOString() }
+  map[tgMessageKey(bot, promptMid)] = { card: cardMid, at: new Date().toISOString() }
   const keep = Object.entries(map).sort((a, b) => a[1].at.localeCompare(b[1].at)).slice(-PROMPT_KEEP)
   const sb = getLeadsClient()
   await sb.from("inbox_settings").upsert({ key: "reply_prompts", value: { map: Object.fromEntries(keep) }, updated_at: new Date().toISOString() })
 }
+/** Is this prompt-map key one of `bot`'s? */
+function promptKeyIsBot(key: string, bot: TgBot): boolean {
+  return bot === "helper" ? key.startsWith("h:") : /^\d+$/.test(key)
+}
 /** The most recent force-reply prompt that is still fresh and unanswered —
  *  used when Ryan types the answer without the reply box attached. Marks it
- *  used so a second plain message isn't swallowed. */
-export async function takeOpenReplyPrompt(): Promise<{ promptMid: number; cardMid: number } | null> {
+ *  used so a second plain message isn't swallowed. Only `bot`'s prompts: a
+ *  plain message in one bot's chat never answers the other's prompt. */
+export async function takeOpenReplyPrompt(bot: TgBot = "marketing"): Promise<{ promptMid: number; cardMid: number } | null> {
   const map = await promptMap()
   const open = Object.entries(map)
-    .filter(([, p]) => !p.used && Date.now() - new Date(p.at).getTime() < PROMPT_WINDOW_MS)
+    .filter(([k, p]) => promptKeyIsBot(k, bot) && !p.used && Date.now() - new Date(p.at).getTime() < PROMPT_WINDOW_MS)
     .sort((a, b) => b[1].at.localeCompare(a[1].at))[0]
   if (!open) return null
   map[open[0]] = { ...open[1], used: true }
   const sb = getLeadsClient()
   await sb.from("inbox_settings").upsert({ key: "reply_prompts", value: { map }, updated_at: new Date().toISOString() })
-  return { promptMid: Number(open[0]), cardMid: open[1].card }
+  return { promptMid: Number(open[0].replace(/^h:/, "")), cardMid: open[1].card }
 }
-async function markPromptUsed(promptMid: number): Promise<void> {
+async function markPromptUsed(key: string): Promise<void> {
   const map = await promptMap()
-  const p = map[String(promptMid)]
+  const p = map[key]
   if (!p || p.used) return
-  map[String(promptMid)] = { ...p, used: true }
+  map[key] = { ...p, used: true }
   const sb = getLeadsClient()
   await sb.from("inbox_settings").upsert({ key: "reply_prompts", value: { map }, updated_at: new Date().toISOString() })
 }
 /** The card a force-reply prompt was bound to (bindReplyPrompt), or null.
  *  Marks the prompt used. For card types outside the inbox agent that reuse
  *  the same prompt map (the market-cycle ✋ Disagree prompt). */
-export async function cardForReplyPrompt(promptMid: number): Promise<number | null> {
-  const p = (await promptMap())[String(promptMid)]
+export async function cardForReplyPrompt(promptMid: number, bot: TgBot = "marketing"): Promise<number | null> {
+  const key = tgMessageKey(bot, promptMid)
+  const p = (await promptMap())[key]
   if (!p || p.card === promptMid) return null
-  await markPromptUsed(promptMid)
+  await markPromptUsed(key)
   return p.card
 }
 
 // ------------------------------------------------------------- which card?
 /** Which inbox-agent card did Ryan reply to? Checked by the webhook before
  *  any branch that could text a lead, exactly like the Reply Planner lookup.
- *  A reply to a force-reply prompt resolves to the card the prompt was for. */
-export async function findInboxByTgMessage(tgMessageId: number): Promise<InboxRef | null> {
-  const prompt = (await promptMap())[String(tgMessageId)]
+ *  A reply to a force-reply prompt resolves to the card the prompt was for.
+ *  `bot` = the chat the reply came from: the helper bot's chat only carries
+ *  open-loop cards (the morning brief's), marked tg_bot = 'helper'. */
+export async function findInboxByTgMessage(tgMessageId: number, bot: TgBot = "marketing"): Promise<InboxRef | null> {
+  const key = tgMessageKey(bot, tgMessageId)
+  const prompt = (await promptMap())[key]
   if (prompt && prompt.card !== tgMessageId) {
-    await markPromptUsed(tgMessageId)
-    return findInboxByCard(prompt.card)
+    await markPromptUsed(key)
+    return findInboxByCard(prompt.card, bot)
   }
-  return findInboxByCard(tgMessageId)
+  return findInboxByCard(tgMessageId, bot)
 }
-async function findInboxByCard(tgMessageId: number): Promise<InboxRef | null> {
+async function findInboxByCard(tgMessageId: number, bot: TgBot): Promise<InboxRef | null> {
   const sb = getLeadsClient()
+  if (bot === "helper") {
+    const { data: loop } = await sb.from("inbox_loops").select("id, gmail_id, thread_id").eq("tg_message_id", tgMessageId).eq("tg_bot", "helper").maybeSingle()
+    return loop ? { kind: "loop", id: loop.id, gmail_id: loop.gmail_id, thread_id: loop.thread_id } : null
+  }
   const [file, iv, loop, screen, rules, agent, draft, fetchRow] = await Promise.all([
     sb.from("inbox_files").select("id, status, gmail_id, thread_id").eq("tg_message_id", tgMessageId).limit(5),
     sb.from("inbox_interview").select("id, status, inbox_files(gmail_id, thread_id)").eq("tg_message_id", tgMessageId).maybeSingle(),
-    sb.from("inbox_loops").select("id, gmail_id, thread_id").eq("tg_message_id", tgMessageId).maybeSingle(),
+    sb.from("inbox_loops").select("id, gmail_id, thread_id").eq("tg_message_id", tgMessageId).is("tg_bot", null).maybeSingle(),
     sb.from("inbox_deal_screens").select("id, gmail_id").eq("tg_message_id", tgMessageId).maybeSingle(),
     getSetting("rules"),
     getSetting("agent"),
