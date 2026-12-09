@@ -13,6 +13,11 @@ describe("campaign lanes: the card decides", () => {
     expect(laneOfCard(card({ ladder: "E" })).lane).toBe("none")
     expect(laneOfCard(card({ ladder: null })).lane).toBe("none")
   })
+  it("the cold email is agents only: an investor on D gets nothing", () => {
+    expect(laneOfCard(card({ ladder: "D", category: "Agent" })).lane).toBe("cold")
+    expect(laneOfCard(card({ ladder: "D", category: "Investor" })).lane).toBe("none")
+    expect(laneOfCard(card({ ladder: "C", category: "Investor" })).lane).toBe("warm")
+  })
   it("do-not-contact beats any ladder letter", () => {
     expect(laneOfCard(card({ ladder: "D", status: "do_not_contact" }))).toEqual({ lane: "none", why: "do not contact" })
   })

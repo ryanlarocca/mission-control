@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo } from "react"
 import { Loader2, User, UserCheck, Wrench, TrendingUp, Home, Building2, Banknote, Mail, Phone, Search } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
+import { INVESTOR_LADDER } from "@/lib/agentLadder"
 
 // Cleanup = the ladder sorter (2026-12-05). Ryan goes through his contacts
 // (agents first) and gives each one a rung with one tap, saved instantly
@@ -12,6 +13,12 @@ import type { LucideIcon } from "lucide-react"
 //   E = let go (off every list)     DNC = do not contact (existing status)
 // The pick is recorded only — the daily queue still runs on the old tier.
 // Tapping the active button again clears it.
+//
+// Investors (2026-12-09): the same sorter, opened on investors only
+// (`only="Investor"`, Relationships → Investors, ?investors=1). They get no
+// D (the cold email is written to agents), so A · B · C · Let go · DNC.
+// C = warm: an email when the card has one (email always wins), else a text.
+// Nothing is sent to an investor yet: the investor wording waits for Ryan.
 
 type ContactType = "Agent" | "Personal" | "Vendor" | "PM" | "Investor" | "PrivateMoney" | "Seller"
 type Rung = "A" | "B" | "C" | "D" | "E"
@@ -57,6 +64,10 @@ const RUNGS: { key: Rung; label: string; hint: string; active: string }[] = [
   { key: "E", label: "Let go", hint: "out",  active: "bg-zinc-500/20 border-zinc-500/50 text-zinc-300" },
 ]
 
+// Investors skip D (no cold email for them).
+const INVESTOR_RUNGS = RUNGS.filter(r => INVESTOR_LADDER.includes(r.key))
+const rungsFor = (t: ContactType) => (t === "Investor" ? INVESTOR_RUNGS : RUNGS)
+
 const DNC_ACTIVE = "bg-red-500/15 border-red-500/40 text-red-400"
 const IDLE = "border-zinc-700 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
 const PAGE_SIZE = 150
@@ -69,16 +80,17 @@ const hasEmail = (c: CleanupContact) => !!(c.email && c.email.trim())
 const hasPhone = (c: CleanupContact) => c.phone.length === 10
 const isSorted = (c: CleanupContact) => !!c.ladder || c.dnc
 
-export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
+export function CleanupMode({ onToast, only }: { onToast: (msg: string) => void; only?: ContactType }) {
   const [contacts, setContacts] = useState<CleanupContact[]>([])
   const [loading, setLoading]   = useState(true)
   const [error, setError]       = useState<string | null>(null)
   const [savingIds, setSavingIds] = useState<Set<string>>(new Set())
-  const [typeFilter, setTypeFilter] = useState<ContactType | "All">("Agent")
+  const [typeFilter, setTypeFilter] = useState<ContactType | "All">(only ?? "Agent")
   const [reach, setReach] = useState<ReachFilter>("all")
   const [rungFilter, setRungFilter] = useState<Rung | "DNC" | null>(null)
   const [query, setQuery] = useState("")
-  const [hideSorted, setHideSorted] = useState(true)
+  // The one-type list (investors) is short: show everyone, not-sorted first.
+  const [hideSorted, setHideSorted] = useState(!only)
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE)
   // Ids already sorted when the list loaded. "Hide sorted" filters on THIS
   // set, not the live pick, so a row tapped during the session stays visible
@@ -164,7 +176,7 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return inType.filter(c => {
+    const out = inType.filter(c => {
       if (reach === "email" && !hasEmail(c)) return false
       if (reach === "phoneOnly" && (hasEmail(c) || !hasPhone(c))) return false
       if (q) return c.name.toLowerCase().includes(q) // search looks at everyone, sorted or not
@@ -172,7 +184,11 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
       if (hideSorted && sortedAtLoad.has(c.id)) return false
       return true
     })
-  }, [inType, reach, query, rungFilter, hideSorted, sortedAtLoad])
+    // Never-sorted first (by who was sorted when the list loaded, so a row
+    // doesn't jump away the moment it's tapped); the API order inside each.
+    if (!only) return out
+    return [...out.filter(c => !sortedAtLoad.has(c.id)), ...out.filter(c => sortedAtLoad.has(c.id))]
+  }, [inType, reach, query, rungFilter, hideSorted, sortedAtLoad, only])
 
   const visible = filtered.slice(0, visibleCount)
   const sorted = counts.total - counts.unsorted
@@ -203,7 +219,7 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
       on ? "bg-zinc-800 border-zinc-600 text-zinc-200" : "border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-600"
     }`
 
-  const tally: { key: Rung | "DNC"; label: string; n: number }[] = [
+  const allTally: { key: Rung | "DNC"; label: string; n: number }[] = [
     { key: "A", label: "A", n: counts.A },
     { key: "B", label: "B", n: counts.B },
     { key: "C", label: "C", n: counts.C },
@@ -211,6 +227,11 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
     { key: "E", label: "Let go", n: counts.E },
     { key: "DNC", label: "DNC", n: counts.dnc },
   ]
+  const tally = allTally.filter(t => !(typeFilter === "Investor" && t.key === "D" && t.n === 0))
+  // Investors on C: who would get an email (email always wins) and who a text.
+  const investorC = typeFilter === "Investor"
+    ? inType.filter(c => !c.dnc && c.ladder === "C").reduce((m, c) => (hasEmail(c) ? m.email++ : hasPhone(c) ? m.text++ : m.none++, m), { email: 0, text: 0, none: 0 })
+    : null
 
   return (
     <div className="space-y-3">
@@ -239,22 +260,30 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
             </button>
           ))}
         </div>
+        {investorC && (
+          <p className="text-xs text-zinc-500">
+            C = warm: an email when we have one, otherwise a text.
+            {" "}On C now: <span className="text-zinc-300 font-medium">{investorC.email}</span> by email · <span className="text-zinc-300 font-medium">{investorC.text}</span> by text
+            {investorC.none > 0 && <> · {investorC.none} with no email or phone</>}.
+            {" "}<span className="text-amber-400/90">Nothing goes out yet — the investor message needs your OK first.</span>
+          </p>
+        )}
         <p className="text-xs text-zinc-600">
           A + B = about <span className="text-zinc-400 font-medium">{callsPerWeek}</span> calls a week
-          {counts.cNoEmail > 0 && (
+          {counts.cNoEmail > 0 && !investorC && (
             <> · <span className="text-zinc-400 font-medium">{counts.cNoEmail}</span> on C with no email</>
           )}
         </p>
       </div>
 
       {/* Filters */}
-      <div className="flex items-center gap-1.5 flex-wrap">
+      {!only && <div className="flex items-center gap-1.5 flex-wrap">
         {(["Agent", "Vendor", "Investor", "PM", "PrivateMoney", "Personal", "All"] as (ContactType | "All")[]).map(t => (
           <button key={t} onClick={() => { setTypeFilter(t); setVisibleCount(PAGE_SIZE) }} className={chip(typeFilter === t)}>
             {t === "All" ? "All" : TYPE_LABEL[t]}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="flex items-center gap-1.5 flex-wrap">
         {([["all", "Everyone"], ["email", "Has email"], ["phoneOnly", "Phone only"]] as [ReachFilter, string][]).map(([k, label]) => (
           <button key={k} onClick={() => { setReach(k); setVisibleCount(PAGE_SIZE) }} className={chip(reach === k)}>
@@ -317,7 +346,7 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
                 </p>
                 {c.notes && <p className="text-[11px] text-zinc-500 line-clamp-3 whitespace-pre-line">{c.notes}</p>}
                 <div className="flex gap-1.5">
-                  {RUNGS.map(r => (
+                  {rungsFor(c.type).map(r => (
                     <button
                       key={r.key}
                       onClick={() => handleRung(c, r.key)}
@@ -339,7 +368,13 @@ export function CleanupMode({ onToast }: { onToast: (msg: string) => void }) {
                     <span className="block text-[9px] leading-tight opacity-80">never</span>
                   </button>
                 </div>
-                {!c.dnc && c.ladder === "C" && !email && (
+                {!c.dnc && c.ladder === "C" && c.type === "Investor" && (
+                  <p className="text-[11px] text-amber-400/80">
+                    {email ? "On C — gets the email" : phone ? "On C — gets a text (no email on the card)" : "On C — no email or phone, nothing can reach them"}
+                    {(email || phone) && " once you OK the investor message"}
+                  </p>
+                )}
+                {!c.dnc && c.ladder === "C" && c.type !== "Investor" && !email && (
                   <p className="text-[11px] text-amber-400/80">On C with no email — held on a separate list until we decide how to reach them.</p>
                 )}
               </div>

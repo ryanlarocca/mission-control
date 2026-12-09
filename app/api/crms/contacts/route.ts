@@ -40,7 +40,7 @@ export async function GET() {
       if (!row.phone) return false                       // phoneless contacts can't be queued
       if (row.status === "do_not_contact") return false  // removed from rotation
       // Agents queue only on A (30 days) and B (60); C, D and let go never do.
-      const cadenceDays = cadenceDaysFor(row.category, row.tier)
+      const cadenceDays = cadenceDaysFor(row.category, row.tier, row.ladder)
       if (cadenceDays === null) return false             // tier E, or an agent below B
       if (row.snooze_until && new Date(row.snooze_until) > now) return false
       const lastDate = row.last_contacted_at ? new Date(row.last_contacted_at) : null

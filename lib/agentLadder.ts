@@ -24,6 +24,22 @@ export const LADDER_LABEL: Record<Ladder, string> = {
   E: "let go",
 }
 
+/**
+ * Contact types sorted on the ladder: agents (2026-12-05) and investors
+ * (2026-12-09). Every other type keeps the old tier cadence.
+ */
+export const LADDER_CATEGORIES: readonly string[] = ["Agent", "Investor"]
+export function usesLadder(category: string | null | undefined): boolean {
+  return LADDER_CATEGORIES.includes(String(category ?? "").trim())
+}
+/**
+ * Investors have no cold email (the cold list is bought agents), so their
+ * rungs are A, B, C (warm: email when we have one, else a text) and let go.
+ * Nothing goes out to a C investor until Ryan approves the investor wording:
+ * the warm email build and the text round both take agents only.
+ */
+export const INVESTOR_LADDER: readonly Ladder[] = ["A", "B", "C", "E"]
+
 export function isLadder(v: unknown): v is Ladder {
   return typeof v === "string" && (LADDER as readonly string[]).includes(v)
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { getLeadsClient } from "@/lib/leads"
+import { usesLadder } from "@/lib/agentLadder"
 
 export const dynamic = "force-dynamic"
 
@@ -18,12 +19,13 @@ export async function POST(request: Request) {
     }
 
     const supabase = getLeadsClient()
-    // For an agent the tier letter IS the ladder rung (2026-12-06): changing it
-    // on the card moves them between his calls (A/B), warm (C), cold email (D)
-    // and let go (E), exactly like the Cleanup page and the alert buttons.
+    // For an agent (and, since 2026-12-09, an investor) the tier letter IS the
+    // ladder rung: changing it on the card moves them between his calls (A/B),
+    // warm (C), cold email (D, agents only) and let go (E), exactly like the
+    // Cleanup page and the alert buttons.
     const { data: cur } = await supabase.from("relationships").select("category").eq("id", id).maybeSingle()
-    const isAgent = String(cur?.category ?? "") === "Agent"
-    const { error } = await supabase.from("relationships").update({ tier: t, ...(isAgent ? { ladder: t, ladder_at: new Date().toISOString() } : {}) }).eq("id", id)
+    const onLadder = usesLadder(cur?.category)
+    const { error } = await supabase.from("relationships").update({ tier: t, ...(onLadder ? { ladder: t, ladder_at: new Date().toISOString() } : {}) }).eq("id", id)
     if (error) throw error
 
     return NextResponse.json({ success: true, tier: t })

@@ -5,7 +5,7 @@
 //
 // One rule, checked at draft time AND again at send time:
 //   no card                → cold  (the list-only pool; emailed by the burner)
-//   card, ladder D         → cold
+//   card, ladder D         → cold  (agents only; any other type on D → none)
 //   card, ladder C         → warm  (the warm sender; never the cold sequence)
 //   card, ladder A or B    → none  (his calls and texts only)
 //   card, ladder E         → none  (let go: no contact at all)
@@ -28,7 +28,9 @@ export function laneOfCard(card) {
   if (!card) return { lane: "cold", why: "no card" }
   if (card.status === "do_not_contact") return { lane: "none", why: "do not contact" }
   switch (card.ladder) {
-    case "D": return { lane: "cold", why: "ladder D" }
+    // The cold email is written to agents; any other card on D (an investor,
+    // 2026-12-09) never gets it.
+    case "D": return card.category && card.category !== "Agent" ? { lane: "none", why: `ladder D but ${card.category} (cold email is agents only)` } : { lane: "cold", why: "ladder D" }
     case "C": return { lane: "warm", why: "ladder C (warm)" }
     case "A": case "B": return { lane: "none", why: `ladder ${card.ladder} (calls only)` }
     case "E": return { lane: "none", why: "let go" }

@@ -16,11 +16,18 @@ export const CADENCE: Record<string, number> = { A: 30, B: 45, C: 60, D: 365 }
 // (email, or a text every 4 months), D is cold email, E is let go — none of
 // those are queued. Every other contact type keeps the tier cadence above.
 export const AGENT_CADENCE: Record<string, number> = { A: 30, B: 60 }
-/** Days between touches for this card, or null when it never comes up in the daily queue. */
-export function cadenceDaysFor(category: string | null | undefined, tier: string | null | undefined): number | null {
+/**
+ * Days between touches for this card, or null when it never comes up in the daily queue.
+ * Investors (2026-12-09) follow the ladder the same way once Ryan has sorted
+ * them (A monthly, B every 60 days, C / let go off the queue); an investor not
+ * sorted yet keeps the old tier cadence.
+ */
+export function cadenceDaysFor(category: string | null | undefined, tier: string | null | undefined, ladder?: string | null): number | null {
   const t = (tier || "C").trim().toUpperCase()
   if (t === "E") return null
-  if (normalizeCategory(category ?? "") === "Agent") return AGENT_CADENCE[t] ?? null
+  const type = normalizeCategory(category ?? "")
+  if (type === "Agent") return AGENT_CADENCE[t] ?? null
+  if (type === "Investor" && ladder) return AGENT_CADENCE[ladder.trim().toUpperCase()] ?? null
   return CADENCE[t] ?? 45
 }
 
@@ -30,7 +37,7 @@ export const RELATIONSHIP_TYPES: readonly RelationshipCategory[] = [
 
 // Column list for `select()` against the relationships table.
 export const REL_COLUMNS =
-  "id, name, phone, email, alt_phones, use_card_line, source, category, tier, notes, enriched_at, last_contacted_at, snooze_until, source_lead_id, status, cleanup_verdict, cleanup_reviewed_at, pinned_at, pin_note"
+  "id, name, phone, email, alt_phones, use_card_line, source, category, tier, notes, enriched_at, last_contacted_at, snooze_until, source_lead_id, status, cleanup_verdict, cleanup_reviewed_at, pinned_at, pin_note, ladder"
 
 // Cleanup-mode triage verdicts (2026-07-16): keep = leave as-is, vague =
 // demoted to tier D, never = status set to do_not_contact.
@@ -61,6 +68,8 @@ export interface RelationshipRow {
   // Pin (2026-11-18): someone with a lead for Ryan, shown at the top of the tab.
   pinned_at?: string | null
   pin_note?: string | null
+  // The ladder rung (lib/agentLadder.ts): agents and investors.
+  ladder?: string | null
 }
 
 // The shape the Relationships-tab UI consumes. Kept identical to the old
@@ -210,7 +219,7 @@ export function toApiContact(row: RelationshipRow): ApiContact {
   const tier = (row.tier || "C").trim().toUpperCase()
   const lastDate = row.last_contacted_at ? new Date(row.last_contacted_at) : null
   const daysSinceLast = daysSince(lastDate)
-  const cadenceDays = cadenceDaysFor(row.category, tier)
+  const cadenceDays = cadenceDaysFor(row.category, tier, row.ladder)
   const daysOverdue = cadenceDays === null ? 0 : Math.max(0, daysSinceLast - cadenceDays)
   const notes = (row.notes ?? "").trim()
   const hasNotes = notes.length > 0

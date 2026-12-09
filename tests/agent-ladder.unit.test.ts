@@ -42,4 +42,12 @@ describe("daily queue cadence", () => {
     expect(cadenceDaysFor("Investor", null)).toBe(60)
     expect(cadenceDaysFor("Personal", "E")).toBeNull()
   })
+  it("a sorted investor follows the ladder; one not sorted yet keeps the tier cadence", () => {
+    expect(cadenceDaysFor("Investor", "A", "A")).toBe(30)
+    expect(cadenceDaysFor("Investor", "B", "B")).toBe(60)
+    for (const l of ["C", "D", "E"]) expect(cadenceDaysFor("Investor", l, l)).toBeNull()
+    expect(cadenceDaysFor("Investor", "C", null)).toBe(60)
+    expect(cadenceDaysFor("Investor", "B")).toBe(45)
+    expect(cadenceDaysFor("Vendor", "C", "C")).toBe(60)
+  })
 })

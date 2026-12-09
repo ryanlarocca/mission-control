@@ -356,6 +356,8 @@ function CRMSTabInner() {
   const [removed, setRemoved]         = useState<Set<string>>(new Set())
   const [removeUndo, setRemoveUndo]   = useState<{ id: string; name: string } | null>(null)
   const [cleanupOpen, setCleanupOpen] = useState(false)
+  // Investors (2026-12-09): the same sorter, investors only. Link: ?investors=1
+  const [investorsOpen, setInvestorsOpen] = useState(false)
   // Text round (warm texts, 2026-12-06). The round-ready Telegram links
   // straight to it with ?textround=1.
   const [textRoundOpen, setTextRoundOpen] = useState(false)
@@ -364,6 +366,7 @@ function CRMSTabInner() {
     if (new URLSearchParams(window.location.search).get("warmlist") === "1") setWarmListOpen(true)
     if (new URLSearchParams(window.location.search).get("warmowners") === "1") setWarmOwnersOpen(true)
     if (new URLSearchParams(window.location.search).get("convreview") === "1") setConvReviewOpen(true)
+    if (new URLSearchParams(window.location.search).get("investors") === "1") setInvestorsOpen(true)
   }, [])
   // Warm owner review (2026-12-07): January MF warm list → Cut / Cold / Warm / VIP. Link: ?warmowners=1
   const [warmOwnersOpen, setWarmOwnersOpen] = useState(false)
@@ -1378,17 +1381,25 @@ function CRMSTabInner() {
 
   // ── Cleanup mode takes over the whole tab. On exit, refetch the queue and
   // drop the search cache — tiers/statuses likely changed underneath both.
-  if (cleanupOpen) {
+  if (cleanupOpen || investorsOpen) {
     return (
       <div className="space-y-3">
         <div className="flex items-center gap-3">
-          <div>
-            <p className="text-sm font-semibold text-zinc-100">Cleanup</p>
-            <p className="text-xs text-zinc-500">Sort everyone onto a rung: A or B to call, C warm email, D cold email, or let go</p>
-          </div>
+          {investorsOpen ? (
+            <div>
+              <p className="text-sm font-semibold text-zinc-100">Investors</p>
+              <p className="text-xs text-zinc-500">Sort each investor: A or B to call, C warm (email, or a text if no email), or let go</p>
+            </div>
+          ) : (
+            <div>
+              <p className="text-sm font-semibold text-zinc-100">Cleanup</p>
+              <p className="text-xs text-zinc-500">Sort everyone onto a rung: A or B to call, C warm email, D cold email, or let go</p>
+            </div>
+          )}
           <button
             onClick={() => {
               setCleanupOpen(false)
+              setInvestorsOpen(false)
               fetchContacts()
               allLoadRef.current = false
               setAllContacts([])
@@ -1400,7 +1411,7 @@ function CRMSTabInner() {
             Exit
           </button>
         </div>
-        <CleanupMode onToast={showSendToast} />
+        <CleanupMode key={investorsOpen ? "investors" : "all"} onToast={showSendToast} only={investorsOpen ? "Investor" : undefined} />
         {sendToast && (
           <div className="fixed bottom-24 md:bottom-4 right-4 z-50 bg-red-500/15 border border-red-500/40 text-red-300 text-xs px-3 py-2 rounded shadow-lg flex items-center gap-2 max-w-xs">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -1632,6 +1643,14 @@ function CRMSTabInner() {
         >
           <MessageSquare className="w-3.5 h-3.5" />
           Text round
+        </button>
+        <button
+          onClick={() => setInvestorsOpen(true)}
+          title="Sort your investors: A / B to call, C warm, or let go"
+          className="flex items-center gap-1.5 text-xs font-medium text-blue-300 bg-blue-500/10 border border-blue-500/30 hover:border-blue-500/50 px-3 py-1.5 rounded transition-colors"
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          Investors
         </button>
         <button
           onClick={() => setCleanupOpen(true)}
