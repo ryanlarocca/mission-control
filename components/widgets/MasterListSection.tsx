@@ -42,6 +42,21 @@ const money = (v: string | null) => {
   const n = Number(String(v ?? "").replace(/[$,]/g, ""))
   return Number.isFinite(n) && n > 0 ? `$${n.toLocaleString()}` : null
 }
+// "4995 Jarvis Avenue" and "4995 Jarvis Ave" are the same address: compare
+// case-, punctuation- and suffix-blind so the "also …" note only lists real
+// other addresses (the stored list keeps every spelling for the matcher).
+const ADDR_WORDS: Record<string, string> = {
+  AVENUE: "AVE", AV: "AVE", STREET: "ST", DRIVE: "DR", ROAD: "RD", BOULEVARD: "BLVD", LANE: "LN", COURT: "CT",
+  PLACE: "PL", CIRCLE: "CIR", TERRACE: "TER", PARKWAY: "PKWY", HIGHWAY: "HWY", ESTATES: "EST", ESTS: "EST",
+  NORTH: "N", SOUTH: "S", EAST: "E", WEST: "W", APARTMENT: "UNIT", APT: "UNIT", SUITE: "UNIT", STE: "UNIT",
+}
+const addrKey = (a: string | null | undefined) =>
+  String(a ?? "").toUpperCase().replace(/#/g, " UNIT ").replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean)
+    .map(w => ADDR_WORDS[w] ?? w).join(" ")
+const otherAddresses = (r: { site_address: string | null; other_addresses?: string[] | null }) => {
+  const seen = new Set([addrKey(r.site_address)])
+  return (r.other_addresses ?? []).filter(a => { const k = addrKey(a); if (!k || seen.has(k)) return false; seen.add(k); return true })
+}
 const num = (v: string | null) => {
   const n = Number(String(v ?? "").replace(/,/g, ""))
   return Number.isFinite(n) && n > 0 ? n.toLocaleString() : null
@@ -84,7 +99,7 @@ export default function MasterListSection({ leadId, refreshKey }: { leadId: stri
             <div className="flex flex-wrap items-center gap-x-2">
               <span className="text-zinc-500">📇 Master list:</span>
               <span className="text-zinc-100 font-medium">{r.site_address}{r.site_address_city ? `, ${r.site_address_city}` : ""}</span>
-              {r.other_addresses?.length ? <span className="text-[10px] text-zinc-500">also {r.other_addresses.join(" · ")}</span> : null}
+              {otherAddresses(r).length ? <span className="text-[10px] text-zinc-500">also {otherAddresses(r).join(" · ")}</span> : null}
               {r.status && <span className="rounded border border-amber-900/60 bg-amber-950/30 px-1.5 text-[10px] text-amber-200">{r.status}</span>}
               {r.source.startsWith("added-by-us") && <span className="text-[10px] text-zinc-500">added by us</span>}
             </div>
