@@ -3477,7 +3477,7 @@ const OWED_RYAN_REPORTED = new RegExp(
 // Text just before a first-person match that attributes the quote to the
 // seller: "Seller said '", "Herb mentioned he", "Caller asked Ryan to '".
 const OWED_SELLER_ATTRIBUTION =
-  /\b(seller|caller|owner|he|she|they|[A-Z][a-z]+)\s+(?:said|says|asked|mentioned|told|wrote|texted|emailed|wants|replied|stated)\b[^.;—]*$/
+  /\b(seller|caller|owner|he|she|they|[A-Z][a-z]+)\s+(?:[a-z]+ly\s+)?(?:said|says|asked|mentioned|told|wrote|texted|emailed|wants|replied|stated)\b[^.;—]*$/
 
 export function mentionsOwedCommitment(reason: string): boolean {
   const text = reason.replace(/[‘’]/g, "'")
@@ -3485,7 +3485,15 @@ export function mentionsOwedCommitment(reason: string): boolean {
   OWED_FIRST_PERSON.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = OWED_FIRST_PERSON.exec(text)) !== null) {
-    const before = text.slice(Math.max(0, m.index - 80), m.index)
+    // Inside a double-quoted span ("let me think about it... I'll call you back")
+    // the speaker is whoever the text before the OPENING quote names, so judge
+    // the attribution there; the "..." inside the quote must not hide it
+    // (Lashley 2026-12-08: a seller's "I'll call you back" pulled a 6-month
+    // follow-up to the next day).
+    const upTo = text.slice(0, m.index)
+    const quoteAt = (upTo.match(/"/g) || []).length % 2 === 1 ? upTo.lastIndexOf('"') : -1
+    const end = quoteAt >= 0 ? quoteAt : m.index
+    const before = text.slice(Math.max(0, end - 80), end)
     const attributed = OWED_SELLER_ATTRIBUTION.exec(before)
     if (!attributed || attributed[1] === "Ryan") {
       OWED_FIRST_PERSON.lastIndex = 0

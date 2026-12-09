@@ -148,6 +148,9 @@ describe("mentionsOwedCommitment", () => {
       "Seller said 'I'll get back to you next week' — follow up in 7 days.",
       "Herb mentioned he will send Ryan the tenant info — check in 2 weeks.",
       "Caller asked Ryan to 'call me back next week'",
+      // Lashley 2026-12-08: adverb before "said" + an ellipsis inside the double-quoted seller quote
+      'Owed: Seller previously said "let me think about it... I\'ll call you back" but hasn\'t responded to this follow-up voicemail — stalled with no movement, revisit in ~6 months.',
+      'Seller previously said "let me think about it... I\'ll call you back" but hasn\'t responded — revisit in ~6 months.',
     ]) {
       expect(mentionsOwedCommitment(r), r).toBe(false)
     }

@@ -5,7 +5,6 @@
 import { NextRequest } from "next/server"
 import { getLeadsClient } from "@/lib/leads"
 import type { Plan } from "./plan"
-import { pacificDatePlusDays } from "@/lib/pacificDate"
 import { contactPhone } from "@/lib/anonymous"
 
 export async function executePlanServer(leadId: string, plan: Plan | null | undefined): Promise<string | null> {
@@ -30,11 +29,9 @@ export async function executePlanServer(leadId: string, plan: Plan | null | unde
       }
       return "drip running"
     }
-    case "schedule_call": {
-      const { error } = await sb.from("leads").update({ recommended_followup_date: pacificDatePlusDays(1), followup_reason: "Call them (Reply Planner)" }).eq("id", leadId)
-      if (error) throw new Error(error.message)
-      return "call reminder set for tomorrow"
-    }
+    case "schedule_call":
+      // The judge sets the follow-up after a send (Ryan 2026-12-09); see lib/reply-client.ts.
+      return "judge will set the follow-up"
     case "close_dead": {
       return closeLeadDead(leadId)
     }

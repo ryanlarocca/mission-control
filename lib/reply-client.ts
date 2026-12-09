@@ -178,12 +178,11 @@ export async function executePlan(leadId: string, plan: Plan | null | undefined)
         }
         return "Drip running"
       }
-      case "schedule_call": {
-        const d = new Date(); d.setDate(d.getDate() + 1)
-        const r = await patch({ recommended_followup_date: d.toISOString().slice(0, 10), followup_reason: "Call them (Reply Planner)" })
-        if (!r.ok) throw new Error(`follow-up HTTP ${r.status}`)
-        return "Call reminder set for tomorrow"
-      }
+      case "schedule_call":
+        // Ryan 2026-12-09: after a send, the judge alone sets the follow-up date
+        // (offer sent → wait 3 days). This used to stamp "call tomorrow" as if
+        // Ryan had picked it, which locked the judge out (Withrow 12-8).
+        return "Judge will set the follow-up"
       case "close_dead": {
         // Server decides close vs DNC (explicit remove request) — lib/reply/execute.ts.
         const r = await post(`/api/leads/${leadId}/close`)

@@ -220,7 +220,7 @@ function renderTouch(lead, touch, when = new Date()) {
       break
     }
     case 2:
-      text = `${n ? `${n}, checking` : "Checking"} back on ${s}. Still yours? If you ever want a cash number, just reply here. ${SIGN}`
+      text = `${n ? `${n}, checking` : "Checking"} back on ${s}. Still yours? If you ever want a cash number, text me back anytime. ${SIGN}`
       break
     case 3:
       text = `Still buying in your area and thought of ${s}. If it's ever on the table, I'd make you a cash offer, as-is, on your timeline. ${SIGN}`
