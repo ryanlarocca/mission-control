@@ -38,6 +38,7 @@ interface InteractionEntry {
   callStatus?: string | null
   callDurationSec?: number | null
   hasRecording?: boolean
+  recordingUrl?: string | null
 }
 
 export interface ContactDetailContact {
@@ -798,6 +799,15 @@ export function ContactDetailModal({ contact, onClose, onSendToast, onNotesSaved
                     </div>
                     {h.message && (
                       <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-wrap">{h.message}</p>
+                    )}
+                    {h.recordingUrl && (
+                      // Recorded calls play right on the card (Ryan 2026-12-08), same proxy as the Leads tab.
+                      <audio
+                        controls
+                        preload="none"
+                        className="w-full h-8 mt-1.5"
+                        src={`/api/leads/recording-proxy?url=${encodeURIComponent(h.recordingUrl)}`}
+                      />
                     )}
                   </div>
                 ))}

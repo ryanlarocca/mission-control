@@ -73,6 +73,8 @@ export async function GET(request: Request) {
             callStatus: t.call_status ?? null,
             callDurationSec: t.call_duration_sec ?? null,
             hasRecording: !!t.recording_url,
+            // The card plays it through the auth-gated /api/leads/recording-proxy (same player as the Leads tab).
+            recordingUrl: t.recording_url ?? null,
           }))
         : [],
     }

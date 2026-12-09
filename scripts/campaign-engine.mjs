@@ -76,6 +76,7 @@ import { fetchLaneIndex, laneOf } from "./campaign-lanes.mjs"
 import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
 import { runWarmEmailSend, sendWarmCanary, WARM_FROM } from "./warm-email.mjs"
+import { loadWarmIndex, warmMetricsRange, minusWarm, warmRoundStatus, autopilotRange, rampSentence, shortDay } from "./email-report.mjs"
 import { verifyMany, verifyAction, isDraftEligible, unknownTwice, selectVerifyCandidates, summarizeVerification, summaryLine, isSandboxKey, VerifierAuthError, VERIFIER_ENV, VERIFY_DAILY_MAX_DEFAULT } from "./campaign-verify.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -208,6 +209,19 @@ function randomSendSlot() {
     return ptSlotToUtcIso(Number(parts.year), Number(parts.month), Number(parts.day), Math.floor(minuteOfDay / 60), minuteOfDay % 60)
   }
   return null
+}
+
+/** A PT calendar day as [start, end] ISO strings, DST-correct (a fixed -07:00 is an hour off from November to March). */
+function ptDayBounds(dayStr) {
+  const [y, m, d] = dayStr.split("-").map(Number)
+  const next = new Date(Date.UTC(y, m - 1, d + 1))
+  const nextStart = ptSlotToUtcIso(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, 0)
+  return { start: ptSlotToUtcIso(y, m, d, 0, 0), end: new Date(new Date(nextStart).getTime() - 1000).toISOString() }
+}
+
+/** The YYYY-MM-DD `n` days before `dayStr`. */
+function dayMinus(dayStr, n) {
+  return new Date(new Date(`${dayStr}T12:00:00Z`).getTime() - n * 86_400_000).toISOString().slice(0, 10)
 }
 
 /** "Mon Oct 5" — the weekday the next approved batch lands on (Fri → Mon). */
@@ -1494,8 +1508,7 @@ function patchHealthDay(day, patch) {
 }
 
 async function dayMetrics(dayStr) {
-  const start = new Date(`${dayStr}T00:00:00-07:00`).toISOString()
-  const end = new Date(`${dayStr}T23:59:59-07:00`).toISOString()
+  const { start, end } = ptDayBounds(dayStr)
   const cnt = async (table, col, mods, or = null) => {
     let q = sb.from(table).select("id", { count: "exact", head: true }).gte(col, start).lte(col, end)
     for (const [k, v] of Object.entries(mods)) q = Array.isArray(v) ? q.in(k, v) : v === null ? q.is(k, null) : q.eq(k, v)
@@ -1529,9 +1542,9 @@ async function scoreboardRange(startIso, endIso) {
     span(sb.from("campaign_events").select("id", head()).eq("kind", "email_reply").or(GENUINE_REPLY_OR), "occurred_at"),
     span(sb.from("campaign_events").select("id", head()).eq("kind", "email_reply").eq("triage", "unsubscribe"), "occurred_at"),
   ])
-  const { data: dealRows, error } = await span(sb.from("campaign_events").select("occurred_at, ai_summary, contact:campaign_contacts (name, email)").eq("kind", "email_reply").eq("triage", "deal"), "occurred_at").order("occurred_at", { ascending: true }).limit(500)
+  const { data: dealRows, error } = await span(sb.from("campaign_events").select("occurred_at, ai_summary, raw, contact:campaign_contacts (name, email)").eq("kind", "email_reply").eq("triage", "deal"), "occurred_at").order("occurred_at", { ascending: true }).limit(500)
   if (error) throw new Error(`scoreboard deals: ${error.message}`)
-  const deals = (dealRows ?? []).map((r) => ({ at: r.occurred_at, name: r.contact?.name ?? r.contact?.email ?? "unknown", summary: r.ai_summary ?? "" }))
+  const deals = (dealRows ?? []).map((r) => ({ at: r.occurred_at, name: r.contact?.name ?? r.contact?.email ?? "unknown", summary: r.ai_summary ?? "", thread: r.raw?.thread_id ?? null }))
   return { sent: sent ?? 0, bounces: bounces ?? 0, replies: replies ?? 0, unsubs: unsubs ?? 0, deals }
 }
 
@@ -1851,7 +1864,12 @@ async function runJudgeBackfill(client) {
 }
 
 async function healthPass() {
-  // Once per weekday after 5:15pm PT (the window closed at 5:00).
+  // Once a day after 5:30pm PT: cold slots end at 4:59 (sent by the next
+  // 20-min pass) and warm sends stop at 5:00, so the day is complete.
+  // laHourNow() already carries the minutes as a fraction; adding the minute
+  // again made this fire at ~4:38 PM, before the day's last sends (fixed 12-08).
+  // Since 2026-12-08 the card covers every automatic email: cold (buys), warm
+  // (offers, scripts/warm-email.mjs) and lead Autopilot (scripts/autopilot.js).
   // `--dry-run --health-now` rehearses the whole pass against live data and
   // prints the card instead of saving/posting anything (item 3 verification).
   const forced = args.includes("--health-now") // rehearsal flag
@@ -1860,18 +1878,36 @@ async function healthPass() {
   const wd = laWeekdayNow()
   if (!forced && !isSendDay(wd)) return
   const now = new Date()
-  const minutes = laHourNow() * 60 + Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", minute: "numeric" }).format(now))
-  if (!forced && minutes < 17 * 60 + 15) return
+  const minutes = Math.floor(laHourNow() * 60)
+  if (!forced && minutes < 17 * 60 + 30) return
   const day = ptToday()
   const { data: existing } = await sb.from("campaign_settings").select("key").eq("key", `health:${day}`).maybeSingle()
   if (existing && !rehearsal) return
-  const m = await dayMetrics(day)
+  const { start: dayStart, end: dayEnd } = ptDayBounds(day)
   // Rolling 7 days (today + the 6 before) and all-time, read live (2026-10-22).
-  const dayEndIso = new Date(`${day}T23:59:59-07:00`).toISOString()
-  const weekStartIso = new Date(new Date(`${day}T00:00:00-07:00`).getTime() - 6 * 86_400_000).toISOString()
-  const agg = await scoreboardRange(weekStartIso, dayEndIso)
-  const allTime = await scoreboardRange(null, dayEndIso)
-  const dayStartMs = new Date(`${day}T00:00:00-07:00`).getTime()
+  const dayEndIso = dayEnd
+  const weekStartIso = ptDayBounds(dayMinus(day, 6)).start
+  // Warm + Autopilot (2026-12-08). Their replies/bounces share campaign_events
+  // with cold, so the cold numbers below have the warm part taken out. A
+  // failure here never costs the cold card: it becomes one warning line.
+  const sectionErrors = []
+  const safe = async (label, fn, fallback) => { try { return await fn() } catch (e) { sectionErrors.push(`${label}: ${String(e?.message ?? e).slice(0, 100)}`); return fallback } }
+  const noWarm = { sent: 0, failed: 0, bounces: 0, replies: 0, deals: 0, unsubs: 0, autoReplies: 0, dealRows: [] }
+  const warmIdx = await safe("warm index", () => loadWarmIndex(sb), { rows: [], threads: new Set(), firstSent: new Map() })
+  const warmToday = await safe("warm today", () => warmMetricsRange(sb, warmIdx, dayStart, dayEnd), noWarm)
+  const warmWeek = await safe("warm week", () => warmMetricsRange(sb, warmIdx, weekStartIso, dayEndIso), noWarm)
+  const warmAll = await safe("warm all-time", () => warmMetricsRange(sb, warmIdx, null, dayEndIso), noWarm)
+  const warmRound = await safe("warm round", () => warmRoundStatus(sb), null)
+  const warmRoundSoFar = warmRound?.firstSentAt ? await safe("warm round totals", () => warmMetricsRange(sb, warmIdx, warmRound.firstSentAt, dayEndIso), noWarm) : null
+  const warmVerdict = await safe("warm inbox check", async () => (await loadSenderStates(sb, [WARM_CANARY])).get(WARM_FROM)?.canary_verdicts?.[day] ?? null, null)
+  const ap = await safe("autopilot", () => autopilotRange(sb, dayStart, dayEnd), null)
+  const isColdDeal = (d) => !d.thread || !warmIdx.threads.has(d.thread)
+  const m = minusWarm(await dayMetrics(day), warmToday)
+  const aggAll = await scoreboardRange(weekStartIso, dayEndIso)
+  const agg = { ...minusWarm(aggAll, warmWeek), deals: aggAll.deals.filter(isColdDeal) }
+  const allTimeAll = await scoreboardRange(null, dayEndIso)
+  const allTime = { ...minusWarm(allTimeAll, warmAll), deals: allTimeAll.deals.filter(isColdDeal) }
+  const dayStartMs = new Date(dayStart).getTime()
   const dealsToday = agg.deals.filter((d) => new Date(d.at).getTime() >= dayStartMs)
   const pause = await getPause()
   const pct = (n, d) => (d ? `${((n / d) * 100).toFixed(1)}%` : "—")
@@ -1884,15 +1920,18 @@ async function healthPass() {
   else if (m.sent && m.bounces / m.sent >= 0.01) warnings.push(`bounce rate ${pct(m.bounces, m.sent)} (watch line 1%; day-stop at 2nd bounce / 2%, breaker red at 5%)`)
   if (m.failed) warnings.push(`${m.failed} send failures`)
   if (m.lint_rejected >= 3) warnings.push(`${m.lint_rejected} drafts rejected by lint`)
-  if (agg.sent >= 40 && agg.replies / agg.sent < 0.01) warnings.push(`7-day reply rate ${pct(agg.replies, agg.sent)} — below 1%`)
+  if (agg.sent >= 40 && agg.replies / agg.sent < 0.01) warnings.push(`cold emails: ${plural(agg.replies, "reply", "replies")} on ${agg.sent} sent this week (${pct(agg.replies, agg.sent)}), under the 1% line`)
   if (pause.paused) warnings.push(`PAUSED: ${pause.reason}`)
+  if (warmVerdict && warmVerdict !== "primary") warnings.push(`${warmVerdict === "spam" ? "RED: " : ""}warm email inbox check landed in ${verdictWord(warmVerdict)}`)
+  if (warmToday.failed) warnings.push(`${plural(warmToday.failed, "warm email")} failed to send`)
+  if (warmToday.sent >= 10 && warmToday.bounces / warmToday.sent >= 0.02) warnings.push(`warm bounce rate ${pct(warmToday.bounces, warmToday.sent)} today`)
+  if (ap?.failed) warnings.push(`${plural(ap.failed, "Autopilot send")} failed`)
+  for (const e of sectionErrors) warnings.push(`couldn't read ${e}`)
   // Per-sender ramp decisions (2026-09-04). Each mailbox is judged on its own
   // day: green + enough of its cap went out → a healthy day; three healthy
   // days at a step (and the other gates) → the next rung; red → drop a rung;
   // a skipped weekday resets the streak. Senders that have never sent and
   // sent nothing today are left untouched (pre-launch, nothing to judge).
-  const dayStart = new Date(`${day}T00:00:00-07:00`).toISOString()
-  const dayEnd = new Date(`${day}T23:59:59-07:00`).toISOString()
   const catchAllSent = await catchAllSentCount(dayStart, dayEnd)
   const supply = await t1SupplyNow()
   const perSender = await senderMetricsRange(dayStart, dayEnd)
@@ -1935,41 +1974,57 @@ async function healthPass() {
     const stall = stallReason(ev, SENDER_CFG.gates, s.label)
     if (stall) { stallLines.push(`🚨 ${escHtml(stall)}`); senderSnap[s.email].stalled = stall }
     if (ev.status === "🔴" || (ev.status === "🟡" && worst === "🟢")) worst = ev.status
-    const verdict =
-      ev.decision === "advance" ? `⬆️ next batch ${ev.nextCap}/day` :
-      ev.decision === "drop" ? `⬇️ dropped to ${ev.nextCap}/day` :
-      ev.decision === "steady" ? `✅ steady at ${ev.cap}/day (ceiling)` :
-      ev.decision === "gap" ? `⏸ no sends — streak reset, holds ${ev.cap}/day` :
-      `⏸ holds ${ev.cap}/day (${ev.state.held_reason ?? "waiting on gates"})`
     // Canary bookkeeping for Ryan: a canary went out today from this mailbox
     // and no verdict is recorded yet → ask for one (the gate needs it).
     const needVerdict = canaryToday[s.email] && !ev.canary.today
     const canaryLine = needVerdict
       ? ` · 🐤 ${canaryToday[s.email]} sent — where did it land? reply "canary ${s.label} primary|promotions|spam"`
       : ev.canary.today ? ` · 🐤 ${ev.canary.today}` : ""
-    senderLines.push(`${ev.status} <b>${escHtml(s.label)}</b> ${escHtml(s.email)}: ${sm.sent}/${ev.cap} sent · ${sm.bounces} bounced (${pct(sm.bounces, sm.sent)}) · ${plural(sm.replies, "reply", "replies")} · ${plural(sm.deals, "deal")} · ${plural(sm.unsubs, "remove")} · ${sm.failed} failed · healthy ${ev.state.healthy_days}/${SENDER_CFG.gates.minHealthyDays}${isSenderPaused(saved) ? ` · ⏸ PAUSED ${escHtml(pauseLabel(saved))}` : ""}${isDayStopped(saved, day) ? ` · 🛑 DAY-STOP ${escHtml(saved.day_stop?.reason ?? "")}` : ""}${escHtml(canaryLine)} → ${escHtml(verdict)}`)
+    // Replies/deals/removes live on the section's Today line (warm taken out); the sender line is volume + inbox + the ramp in plain words (2026-12-08).
+    senderLines.push(`${ev.status} <b>${escHtml(s.label)}</b> ${escHtml(s.email)}: ${sm.sent}/${ev.cap} sent · ${sm.bounces} bounced · ${sm.failed} failed${isSenderPaused(saved) ? ` · ⏸ PAUSED ${escHtml(pauseLabel(saved))}` : ""}${isDayStopped(saved, day) ? ` · 🛑 DAY-STOP ${escHtml(saved.day_stop?.reason ?? "")}` : ""}${escHtml(canaryLine)}\n${escHtml(rampSentence(ev, SENDER_CFG.gates))}`)
   }
   const status = warnings.length ? (warnings.some((w) => /PAUSED|^RED:/.test(w)) ? "🔴" : "🟡") : worst
   const capTotal = SENDERS.reduce((a, s) => a + senderCap(s), 0)
-  const snapshot = { ...m, week: { sent: agg.sent, bounces: agg.bounces, replies: agg.replies, deals: agg.deals.length, unsubs: agg.unsubs }, catch_all_sent: catchAllSent, t1_remaining: supply.remaining, t1_supply_days: supply.days, auto_touches: [...AUTO_SEND.touches], warnings, sender: SENDERS.map((s) => s.email).join(","), cap: capTotal, senders: senderSnap, recorded_at: now.toISOString() }
+  const { dealRows: _warmDeals, ...warmTodayCounts } = warmToday
+  const snapshot = { ...m, week: { sent: agg.sent, bounces: agg.bounces, replies: agg.replies, deals: agg.deals.length, unsubs: agg.unsubs }, catch_all_sent: catchAllSent, t1_remaining: supply.remaining, t1_supply_days: supply.days, auto_touches: [...AUTO_SEND.touches], warnings, sender: SENDERS.map((s) => s.email).join(","), cap: capTotal, senders: senderSnap, warm: { ...warmTodayCounts, verdict: warmVerdict, round: warmRound }, autopilot: ap, cold_only: true, recorded_at: now.toISOString() }
   if (!rehearsal) await sb.from("campaign_settings").upsert({ key: `health:${day}`, value: snapshot, updated_at: now.toISOString() })
-  const rampNote = senderLines.length ? `\n\n${senderLines.join("\n")}` : ""
-  if (m.sent === 0 && !warnings.length && !rehearsal) { log("health: no sends today, snapshot stored, no card"); return }
-  const canaryNote = m.canary ? (typeof m.canary === "object" ? Object.entries(m.canary).map(([e, c]) => `${c} ${e.split("@")[1]}`).join(", ") : m.canary) : null
+  const rampNote = senderLines.length ? `\n${senderLines.join("\n")}` : ""
+  const apAny = !!ap && (ap.texts || ap.emails || ap.failed || ap.replies || ap.held || ap.stopped)
+  if (m.sent === 0 && warmToday.sent === 0 && !apAny && !warnings.length && !rehearsal) { log("health: no sends today, snapshot stored, no card"); return }
+  const warmCanary = typeof m.canary === "object" && m.canary ? m.canary[WARM_FROM] : null
+  // Section 2: warm agent emails (offers). Shown once a warm round exists.
+  const warmBlock = !warmRound && !warmToday.sent && !warmAll.sent ? "" :
+    `\n\n🤝 <b>Warm agent emails</b>\n` +
+    `📤 Today: ${warmToday.sent} sent · ↩️ ${warmToday.bounces} bounced (${pct(warmToday.bounces, warmToday.sent)}) · 💬 ${plural(warmToday.replies, "reply", "replies")}` +
+    (warmToday.deals ? ` · 🏠 ${plural(warmToday.deals, "deal")}` : "") +
+    ` · 🚫 ${plural(warmToday.unsubs, "remove")}` +
+    (warmToday.autoReplies ? ` · 🤖 ${warmToday.autoReplies} auto-replies` : "") +
+    (warmToday.failed ? ` · ⚠️ ${warmToday.failed} failed` : "") +
+    (warmVerdict ? ` · 🐤 ${escHtml(verdictWord(warmVerdict))}` : warmCanary ? ` · 🐤 ${escHtml(warmCanary)} not read yet` : "") +
+    (warmToday.dealRows.length ? `\n${warmToday.dealRows.map(dealLine).join("\n")}` : "") +
+    (warmRound ? `\n📅 ${escHtml(warmRound.label)}: ${warmRound.sent} of ${warmRound.total} sent · ${plural(warmRoundSoFar?.replies ?? 0, "reply", "replies")} · ${warmRoundSoFar?.bounces ?? 0} bounced · ${warmRound.left ? `${warmRound.left} left, last send ${escHtml(shortDay(warmRound.lastSendOn))}` : "done"}` : "")
+  // Section 3: lead Autopilot (texts + emails to leads).
+  const apBlock = !ap ? "" :
+    `\n\n🤖 <b>Lead Autopilot</b>\n` +
+    (apAny
+      ? `📤 Today: ${plural(ap.texts, "text")} · ${plural(ap.emails, "email")} · 💬 ${ap.replies} replied` + (ap.failed ? ` · ⚠️ ${ap.failed} failed` : "") + (ap.held ? ` · ✋ ${ap.held} held` : "") + (ap.stopped ? ` · 🛑 ${ap.stopped} stopped` : "")
+      : "Nothing went out today.")
   const card =
     (stallLines.length ? `${stallLines.join("\n")}\n\n` : "") +
     `🩺 <b>Campaign health ${status} — ${wd} ${day.slice(5)}</b>\n` +
+    // Why the colour, right under it (Ryan 2026-12-08).
+    (warnings.length ? warnings.map((w) => `• ${escHtml(w)}`).join("\n") : "All clear.") +
+    `\n\n❄️ <b>Cold agent emails</b>\n` +
       // Scoreboard (Ryan 2026-10-22): counts, not rates — bounces keep their %.
       // Rare counters only print when they are not zero.
-      `📤 Today: ${m.sent} sent (caps ${capTotal}) · ↩️ ${m.bounces} bounced (${pct(m.bounces, m.sent)}) · 💬 ${plural(m.replies, "reply", "replies")} · 🏠 ${plural(m.deals, "deal")} · 🚫 ${plural(m.unsubs, "remove")}` +
+      `📤 Today: ${m.sent} sent (cap ${capTotal}) · ↩️ ${m.bounces} bounced (${pct(m.bounces, m.sent)}) · 💬 ${plural(m.replies, "reply", "replies")} · 🏠 ${plural(m.deals, "deal")} · 🚫 ${plural(m.unsubs, "remove")}` +
       [[m.autoReplies, "🤖", "auto-replies"], [m.failed, "⚠️", "failed"], [catchAllSent, "🪣", "catch-all"], [m.lint_rejected, "🧹", "lint-rejected"], [m.dns_no_mx, "🌐", "no-MX"]].filter(([n]) => n).map(([n, icon, word]) => ` · ${icon} ${n} ${word}`).join("") +
       (m.verified ? ` · 🔎 ${m.verified} verified (${m.verify_undeliverable} invalid)` : "") +
-      (canaryNote ? ` · 🐤 canary ${escHtml(canaryNote)} sent` : "") +
       (dealsToday.length ? `\n${dealsToday.map(dealLine).join("\n")}` : "") +
       `\n📈 Last 7 days: ${agg.sent} sent · ${agg.bounces} bounced (${pct(agg.bounces, agg.sent)}) · ${plural(agg.replies, "reply", "replies")} · ${plural(agg.deals.length, "deal")} · ${plural(agg.unsubs, "remove")}` +
       `\n🏁 All time: ${allTime.sent} sent · ${plural(allTime.replies, "reply", "replies")} · ${plural(allTime.deals.length, "deal")}` +
       `\n📚 ${escHtml(describeT1Supply(supply))} · 🔁 auto: ${AUTO_SEND.touches.size ? [...AUTO_SEND.touches].map((t) => `T${t}`).join("/") : "none"}${AUTO_SEND.pinned ? ` (pinned ${escHtml(AUTO_SEND.pinned)})` : ""}` +
-      (warnings.length ? `\n\n${warnings.map((w) => `• ${escHtml(w)}`).join("\n")}` : "\n\nAll clear.") + rampNote
+      rampNote + warmBlock + apBlock
   if (rehearsal) { log(`health rehearsal — card that WOULD post (nothing saved, nothing sent):\n${card}`); await canary2Reminder(supply); return }
   await telegram(card)
   log(`health card sent: ${status} ${warnings.join("; ")}`)
