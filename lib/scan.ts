@@ -231,6 +231,8 @@ export interface ScanPageSettings {
   video: ScanVideo
   /** A video per letter version (warm: VIP / WARM); a version without one gets `video`. */
   videos?: Record<string, ScanVideo> | null
+  /** A VIP's own clip, by letter code (Ryan 12-9: named clips for the 20 VIPs only): its src / poster replace the VIP video. */
+  clips?: Record<string, { src: string; poster?: string | null }> | null
   /** Off switch for every Telegram alert of this campaign (side effects still happen). */
   alerts: boolean
   /** The alert kinds that are sent; null = all of them (SCAN_ALERT_KINDS). */
@@ -260,6 +262,7 @@ export function scanPageSettings(
     text_body: pick("text_body") ?? "",
     video: pick("video") as ScanVideo,
     videos: (pick("videos") as Record<string, ScanVideo> | undefined) ?? null,
+    clips: (pick("clips") as Record<string, { src: string; poster?: string | null }> | undefined) ?? null,
     alerts: pick("alerts") !== false,
     alert_events: Array.isArray(events) ? events.map(String) : null,
     email: typeof pick("email") === "string" && pick("email") ? String(pick("email")) : null,
@@ -359,9 +362,11 @@ export function buildPagePayload(args: {
   optedOut: boolean
   hasPhoto: boolean
   facts?: ScanPropertyFacts | null
+  /** Tests only: settings in place of config/scan-page.json. */
+  settingsOverride?: ScanPageSettings
 }): ScanPagePayload {
   const { record } = args
-  const settings = scanPageSettings(args.parentCampaignId)
+  const settings = args.settingsOverride ?? scanPageSettings(args.parentCampaignId)
   const version = letterVersion(record)
   const line = (version && settings.lines[version]) || settings.lines.B || Object.values(settings.lines)[0] || null
   const street = record.site_address?.trim() || null
@@ -383,9 +388,17 @@ export function buildPagePayload(args: {
     call_display: line ? displayPhone(line) : null,
     text_number: line,
     text_body: settings.text_body.replace("{address}", street ?? "your building"),
-    video: (version && settings.videos?.[version]) || settings.video,
+    video: pageVideo(settings, version, (record.scan_code ?? "").toLowerCase()),
     nearby: null,
   }
+}
+
+/** The version's video (VIP / WARM / A / B), with the person's own clip when one is in (else the version's video). */
+function pageVideo(settings: ScanPageSettings, version: string | null, code: string): ScanVideo {
+  const base = (version && settings.videos?.[version]) || settings.video
+  const clip = code && version === "VIP" ? settings.clips?.[code] : undefined
+  if (!clip || typeof clip.src !== "string" || !clip.src.startsWith("/")) return base
+  return { ...base, src: clip.src, src_small: null, poster: clip.poster || base.poster }
 }
 
 /** The letter's own unit count (from the list build) wins over the vendor's main-parcel count. */

@@ -344,3 +344,21 @@ describe("warm letters", () => {
     expect(tappedLine(null, scanPageSettings(WARM_ID), "VIP")).toBe("+14084930632")
   })
 })
+
+describe("warm VIP clips (Ryan 12-9)", () => {
+  const WARM_ID = "e80decd1-3888-448b-b428-12294115af36"
+  const vip = { ...RECORD, piece: "VIP", arm: "C", scan_code: "Abc2345" }
+  it("a VIP with a clip plays it; without one, the VIP video; warm never gets a clip", () => {
+    const base = scanPageSettings(WARM_ID)
+    const withClip = { ...base, clips: { abc2345: { src: "/assets/videos/warm/vip-abc2345.mp4" } } }
+    const payload = (rec: ScanRecord, s: typeof base) => {
+      // buildPagePayload reads the config; check the same choice through a config-shaped stub
+      return buildPagePayload({ record: rec, parentCampaignId: WARM_ID, test: true, optedOut: false, hasPhoto: false, settingsOverride: s })
+    }
+    expect(payload(vip, base).video.src).toBe(base.videos!.VIP.src)
+    expect(payload(vip, withClip).video.src).toBe("/assets/videos/warm/vip-abc2345.mp4")
+    expect(payload(vip, withClip).video.id).toBe("letter-jan27-vip")
+    expect(payload({ ...vip, piece: "WARM" }, withClip).video.src).toBe(base.videos!.WARM.src)
+    expect(payload(vip, { ...base, clips: { abc2345: { src: "https://evil.example/x.mp4" } } }).video.src).toBe(base.videos!.VIP.src)
+  })
+})

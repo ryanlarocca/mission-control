@@ -94,7 +94,9 @@
         }
       },
       "email": "ryan@lrghomes.com",
-      "email_mailbox": "ryan@lrghomes.com"
+      "email_mailbox": "ryan@lrghomes.com",
+      "_clips_comment": "Ryan 12-9: the 20 VIPs each get their own named clip; the 65 warm letters share the WARM video. A VIP's clip goes in `clips` by their letter code (data/warm_codes_2026-12-09.csv): file on the website at /assets/videos/warm/vip-<code>.mp4. A VIP with no clip yet plays videos.VIP.",
+      "clips": {}
     }
   }
 }
