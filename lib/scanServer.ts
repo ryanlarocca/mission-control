@@ -127,6 +127,8 @@ export interface ScanEffects {
   checkbackContact?(record: ScanRecord, contact: CheckbackContact, now: Date, opts: { optedOut: boolean }): Promise<{ ok: boolean; lead: LinkedLead | null; lines: string[] }>
   /** "Take me off": mark the letter's scan-only card do-not-contact (never warm mail). Returns rows marked. */
   markScanCardsDnc?(record: ScanRecord): Promise<number>
+  /** "Take me off" when the letter's card is a person who reached out before (or a warm letter's card): the whole card goes do-not-contact like any opt-out (lib/dnc markContactDnc). */
+  markCardDnc?(lead: LinkedLead): Promise<boolean>
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
@@ -390,6 +392,14 @@ async function applyEffects(
               extra.push(n ? "🗂 Their letter card is marked do-not-contact (no warm mail)." : "⚠️ Their letter card wasn't found to mark do-not-contact — check it.")
             } catch (e) {
               extra.push(`⚠️ Couldn't mark their letter card do-not-contact (${escHtmlLite(e instanceof Error ? e.message : String(e))}) — check it.`)
+            }
+          } else if (context.lead && fx.markCardDnc) {
+            try {
+              const ok = await fx.markCardDnc(context.lead)
+              result.cardDnc = ok
+              extra.push(ok ? "🗂 Their card is marked do-not-contact too: texts, emails, autopilot and mail all stop." : "⚠️ Their card couldn't be marked do-not-contact — check it.")
+            } catch (e) {
+              extra.push(`⚠️ Couldn't mark their card do-not-contact (${escHtmlLite(e instanceof Error ? e.message : String(e))}) — check it.`)
             }
           } else if (context.lead) extra.push("⚠️ Their card isn't marked do-not-contact — check it.")
         }

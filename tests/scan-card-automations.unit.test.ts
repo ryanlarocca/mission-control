@@ -53,12 +53,12 @@ function newDb(leads: Record<string, unknown>[] = []) {
 
 // ── The event handler, wired to lib/scanCard on the in-memory database ──
 
-function harness(firstDrop: string | null, opts: { seed?: boolean } = {}) {
-  const db = newDb()
+function harness(firstDrop: string | null, opts: { seed?: boolean; leads?: Record<string, unknown>[]; cardLeadId?: string } = {}) {
+  const db = newDb(opts.leads ?? [])
   current.db = db
   const events: ScanEventInsert[] = []
   const claims = new Set<string>()
-  const rec = { ...record, is_seed: !!opts.seed }
+  const rec = { ...record, is_seed: !!opts.seed, card_lead_id: opts.cardLeadId ?? null }
   const store: ScanStore = {
     recordByCode: async code => (code === rec.scan_code ? rec : null),
     campaign: async () => ({ id: JAN, parent_campaign_id: null, first_drop_date: firstDrop }),
@@ -85,6 +85,10 @@ function harness(firstDrop: string | null, opts: { seed?: boolean } = {}) {
     checkback: (r, when, now, o) => applyCheckback(db.sb, r, when, now, o),
     checkbackContact: (r, c, now, o) => applyCheckbackContact(db.sb, r, c, now, o),
     markScanCardsDnc: r => markScanCardsDnc(db.sb, r.id),
+    markCardDnc: async lead => {
+      const { error } = await db.sb.from("leads").update({ is_dnc: true, status: "dead" }).or(`id.eq.${lead.id}${lead.caller_phone ? `,caller_phone.eq.${lead.caller_phone}` : ""}`)
+      return !error
+    },
   }
   const send = async (evs: { event: string; detail?: Record<string, unknown> }[], now: Date, visitor = "visitor-one") => {
     const out = await recordScanEvents(store, { code: "abc1234", visitor_id: visitor, session_id: "session-1", user_agent: IPHONE, events: evs }, fx, now)
@@ -135,6 +139,21 @@ describe("the event handler makes the card", () => {
     expect(h.db.tables.leads).toHaveLength(1)
     expect(h.db.tables.leads[0]).toMatchObject({ is_dnc: true, status: "dead" })
     expect(h.alerts.at(-1)?.text).toContain("letter card is marked do-not-contact")
+  })
+
+  it("take me off on a letter written to a known card (warm letter): their whole card goes do-not-contact", async () => {
+    const h = harness("2027-01-05", { cardLeadId: "past-1", leads: [
+      { id: "past-1", lead_type: "call", caller_phone: "+14085550101", status: "nurture", created_at: "2026-05-01T18:00:00Z" },
+      { id: "past-2", lead_type: "sms", caller_phone: "+14085550101", status: "nurture", created_at: "2026-05-02T18:00:00Z" },
+    ] })
+    await h.send([{ event: "scan" }], DAY1)
+    expect(h.db.tables.leads).toHaveLength(2)
+    expect(h.db.tables.leads.every(l => l.mail_record_id === REC)).toBe(true)
+    expect(h.alerts[0].about).toBe("past-2")
+    await h.send([{ event: "optout" }], DAY1)
+    expect(h.db.tables.leads.every(l => l.is_dnc === true && l.status === "dead")).toBe(true)
+    expect(h.calls.dnc).toBe(1)
+    expect(h.alerts.at(-1)?.text).toContain("Their card is marked do-not-contact too")
   })
 
   it("check-back chip: card + follow-up date; the mini form puts their number on the card, with an alert", async () => {

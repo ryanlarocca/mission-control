@@ -254,6 +254,35 @@ export async function pastLeadForRecord(sb: SupabaseClient, record: ScanRecord):
   return { lead, viaRecord: { id: via.id, campaign_id: via.campaign_id } }
 }
 
+/**
+ * The card a letter was written to (mail_records.card_lead_id — the warm
+ * letters, 2026-12-10, whose records carry no parcel and often no building,
+ * so pastLeadForRecord can't find them): that person's newest row that isn't
+ * a scan row, found through the card's phone / email so a newer row wins.
+ * viaRecord = the letter their card is linked to now (so that list keeps its
+ * credit). Null when unset or the card is gone.
+ */
+export async function knownCardForRecord(sb: SupabaseClient, record: ScanRecord): Promise<{ lead: CardRow & { mail_record_id: string | null }; viaRecord: { id: string; campaign_id: string } | null } | null> {
+  if (!record.card_lead_id) return null
+  type Row = CardRow & { mail_record_id: string | null }
+  const { data: base, error } = await sb.from("leads").select(`${CARD_COLS}, mail_record_id`).eq("id", record.card_lead_id).maybeSingle()
+  if (error) throw new Error(`known card lookup failed: ${error.message}`)
+  if (!base) return null
+  const b = base as Row
+  const ors = [`id.eq.${b.id}`]
+  const phone = contactPhone(b.caller_phone)
+  if (phone) ors.push(`caller_phone.eq.${phone}`)
+  if (b.email) ors.push(`email.eq.${b.email.toLowerCase()}`)
+  const { data: rows } = await sb.from("leads").select(`${CARD_COLS}, mail_record_id`).or(ors.join(",")).order("created_at", { ascending: false }).limit(50)
+  const lead = ((rows ?? []) as Row[]).find(r => !isScanRow(r)) ?? b
+  let viaRecord: { id: string; campaign_id: string } | null = null
+  if (lead.mail_record_id && lead.mail_record_id !== record.id) {
+    const { data: rec } = await sb.from("mail_records").select("id, campaign_id").eq("id", lead.mail_record_id).maybeSingle()
+    if (rec) viaRecord = rec as { id: string; campaign_id: string }
+  }
+  return { lead, viaRecord }
+}
+
 /** The A/B child campaign of the record's mailing for its letter version, else the record's own campaign. */
 export async function scanCardCampaignId(sb: SupabaseClient, record: ScanRecord): Promise<string | null> {
   const version = letterVersion(record)
@@ -289,6 +318,19 @@ export async function ensureScanCard(sb: SupabaseClient, record: ScanRecord, opt
   try {
     const linked = await linkedCard(sb, record.id)
     if (linked) return { kind: "linked", lead: linked }
+    // A letter written to a known card (the warm letters) lands on that card,
+    // opted out or not, so a "take me off" on the page reaches the card. The
+    // link is "manual": the person was picked for this letter by hand, and no
+    // automatic matcher may move it.
+    const known = await knownCardForRecord(sb, record)
+    if (known) {
+      const lead: CardLead = { id: known.lead.id, caller_phone: known.lead.caller_phone, name: known.lead.name, lead_type: known.lead.lead_type, scan_only: false }
+      const { linkMailRecordToCluster, pinCreditToRecord } = await import("./mailMatch")
+      const ident = { id: known.lead.id, caller_phone: contactPhone(known.lead.caller_phone), email: known.lead.email }
+      if (known.viaRecord) await pinCreditToRecord(sb, ident, known.viaRecord)
+      await linkMailRecordToCluster(sb, ident, record.id, "manual")
+      return { kind: "past_lead", lead, linked: true }
+    }
     if (opts.optedOut) return { kind: "opted_out" }
     const past = await pastLeadForRecord(sb, record)
     if (past) {

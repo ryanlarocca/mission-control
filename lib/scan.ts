@@ -194,10 +194,12 @@ export interface ScanRecord {
   units: number | null
   latitude: number | null
   longitude: number | null
+  /** The card this letter was written to (the warm letters, 2026-12-10); a scan lands on that card. */
+  card_lead_id?: string | null
 }
 
 export const SCAN_RECORD_COLUMNS =
-  "id, campaign_id, scan_code, printed_name, owner_name, site_address, site_city, site_zip, parcel_number, mail_address, mail_city, mail_state, mail_zip, county, piece, arm, is_seed, owned_since, units, latitude, longitude"
+  "id, campaign_id, scan_code, printed_name, owner_name, site_address, site_city, site_zip, parcel_number, mail_address, mail_city, mail_state, mail_zip, county, piece, arm, is_seed, owned_since, units, latitude, longitude, card_lead_id"
 
 /** "A" | "B" — the letter version (the piece; else the arm when it is A or B). */
 export function letterVersion(r: Pick<ScanRecord, "piece" | "arm">): string | null {

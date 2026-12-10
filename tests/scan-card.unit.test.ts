@@ -174,6 +174,38 @@ describe("ensureScanCard", () => {
     expect(m.tables.leads[0].mail_record_id).toBe("old-rec")
   })
 
+  it("a warm letter written to a known card (no parcel, no building) → that card, linked by hand; the old list keeps its credit", async () => {
+    const warm = { ...record, id: "warm-rec", campaign_id: JAN, parcel_number: null, site_address: null, site_city: null, county: null, owner_name: "Pat", printed_name: "Pat", card_lead_id: "past-1" }
+    const oldRec = { id: "old-rec", campaign_id: OLD, owner_name: "Someone Unrelated", parcel_number: "999-99-999" }
+    const m = db({
+      mail_records: [{ ...warm }, oldRec],
+      leads: [
+        { id: "past-1", lead_type: "call", caller_phone: "+14085550101", twilio_number: LINE_A, mail_record_id: "old-rec", mail_match_method: "auto_address", campaign_id: OLD, created_at: "2026-05-01T18:00:00Z" },
+        { id: "past-2", lead_type: "sms", caller_phone: "+14085550101", twilio_number: LINE_A, mail_record_id: "old-rec", mail_match_method: "auto_address", campaign_id: OLD, created_at: "2026-06-02T18:00:00Z" },
+      ],
+    })
+    const r = await ensureScanCard(m.sb, warm)
+    expect(r).toMatchObject({ kind: "past_lead", linked: true, lead: { id: "past-2", scan_only: false } })
+    expect(m.tables.leads).toHaveLength(2)
+    expect(m.tables.leads.every(l => l.mail_record_id === "warm-rec" && l.mail_match_method === "manual")).toBe(true)
+    expect(m.tables.leads.every(l => l.credit_record_id === "old-rec")).toBe(true)
+    // The next scan finds the card through the link.
+    expect(await ensureScanCard(m.sb, warm)).toMatchObject({ kind: "linked", lead: { scan_only: false } })
+  })
+
+  it("a known card is linked even when they opted out first, and over a hand-set link to an older letter", async () => {
+    const warm = { ...record, id: "warm-rec", parcel_number: null, site_address: null, card_lead_id: "past-1" }
+    const m = db({ mail_records: [{ ...warm }, { id: "old-rec", campaign_id: OLD, owner_name: "EXAMPLE PAT" }], leads: [{ id: "past-1", lead_type: "call", caller_phone: "+14085550101", mail_record_id: "old-rec", mail_match_method: "manual", campaign_id: OLD, created_at: "2026-05-01T18:00:00Z" }] })
+    expect(await ensureScanCard(m.sb, warm, { optedOut: true })).toMatchObject({ kind: "past_lead", linked: true })
+    expect(m.tables.leads[0]).toMatchObject({ mail_record_id: "warm-rec", mail_match_method: "manual" })
+  })
+
+  it("a known card that no longer exists → the usual path (a new scan card)", async () => {
+    const warm = { ...record, card_lead_id: "gone" }
+    const m = db()
+    expect((await ensureScanCard(m.sb, warm)).kind).toBe("created")
+  })
+
   it("opted out on the page (or the building is on the do-not-contact list) → no card", async () => {
     const m = db()
     expect((await ensureScanCard(m.sb, record, { optedOut: true })).kind).toBe("opted_out")

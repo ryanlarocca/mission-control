@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server"
 import { getLeadsClient, isOwnedNumber, sendTelegramAlert } from "@/lib/leads"
-import { dncListFields } from "@/lib/dnc"
+import { dncListFields, markContactDnc } from "@/lib/dnc"
 import { linkMailRecordToCluster, type MailMatchMethod } from "@/lib/mailMatch"
 import { displayPhone, escHtml, letterFormLines, letterVersion, warmTag, warmTier } from "@/lib/scan"
 import type { LetterForm, ScanPageSettings, ScanRecord } from "@/lib/scan"
@@ -28,6 +28,7 @@ export function liveEffects(origin: string): ScanEffects {
     checkback: (record, when, now, opts) => applyCheckback(getLeadsClient(), record, when, now, opts),
     checkbackContact: (record, contact, now, opts) => applyCheckbackContact(getLeadsClient(), record, contact, now, { ...opts, isOwnedNumber }),
     markScanCardsDnc: record => markScanCardsDnc(getLeadsClient(), record.id),
+    markCardDnc: async lead => (await markContactDnc(getLeadsClient(), lead.id, { addedBy: "system", reason: "took themselves off on their letter page" })).ok,
   }
 }
 
