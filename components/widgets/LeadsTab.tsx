@@ -21,7 +21,8 @@ import type { LeadStatus, PropertyDetail } from "@/lib/leads"
 import { pieceMismatchLabel } from "@/lib/mailMatch"
 import { formatPhone } from "@/lib/utils"
 import { ReplyPlanner } from "./ReplyPlanner"
-import { nextTextAt } from "@/lib/autopilotSchedule"
+import { nextTextAt, autopilotOnMessage, autopilotDay } from "@/lib/autopilotSchedule"
+import { AutopilotStartMenu } from "@/components/AutopilotStartMenu"
 import { type Plan, type CoachTurn, requestDraft, requestCoach, executePlan, sendSuffixFor, defaultNextAction } from "@/lib/reply-client"
 
 // Coach mode (2026-10-15): one coach turn from a card. Shared by the card
@@ -1656,12 +1657,12 @@ export function LeadsTab() {
   // Autopilot (2026-11-05, replaces Long-term nurture): the 8 fixed
   // check-in texts in scripts/autopilot.js — off Follow Ups until they reply.
   // Returns the line the card shows next to the pill / button.
-  async function autopilotGroup(group: LeadGroup, action: "on" | "off"): Promise<{ ok: boolean; message: string }> {
+  async function autopilotGroup(group: LeadGroup, action: "on" | "off", startMonths = 0): Promise<{ ok: boolean; message: string }> {
     try {
       const res = await fetch(`/api/leads/${group.mostRecentId}/autopilot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(action === "on" && startMonths > 0 ? { action, startMonths } : { action }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
@@ -1670,13 +1671,7 @@ export function LeadsTab() {
       if (action === "off") return { ok: true, message: "Taken off autopilot — they're on today's Follow Ups." }
       const who = group.name || formatPhone(group.contactPhone) || group.email || "This lead"
       const next = data.next as { touch: number; at: string | null } | undefined
-      const kind = data.channel === "email" ? "email" : "text"
-      return {
-        ok: true,
-        message: next?.at
-          ? `${who} is back on autopilot — next ${kind} (#${next.touch} of 8) around ${new Date(next.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" })}.`
-          : `${who} is on autopilot — first ${kind} goes out the next weekday afternoon.`,
-      }
+      return { ok: true, message: autopilotOnMessage(who, data.channel === "email" ? "email" : "text", next) }
     } catch (e) {
       console.error("autopilot failed:", e)
       return { ok: false, message: `Autopilot failed: ${e instanceof Error ? e.message : String(e)}` }
@@ -2216,7 +2211,7 @@ export function LeadsTab() {
               selected={selectedIds.has(group.mostRecentId)}
               onToggleSelect={() => toggleSelect(group.mostRecentId)}
               onApplyDrip={() => applyDripToGroup(group)}
-              onAutopilot={(action) => autopilotGroup(group, action)}
+              onAutopilot={(action, startMonths) => autopilotGroup(group, action, startMonths)}
               onMarkBadNumber={() => group.isBadNumber ? void clearBadNumberOnGroup(group) : patchFlagOnGroup(group, { is_bad_number: true })}
               onMarkJunk={() => {
                 // 2026-05-11 — flipping junk ON also moves the lead to
@@ -2300,7 +2295,7 @@ interface LeadCardProps {
   selected: boolean
   onToggleSelect: () => void
   onApplyDrip: () => void
-  onAutopilot: (action: "on" | "off") => Promise<{ ok: boolean; message: string }>
+  onAutopilot: (action: "on" | "off", startMonths?: number) => Promise<{ ok: boolean; message: string }>
   onMarkBadNumber: () => void
   onMarkJunk: () => void
   onFlagDnc: () => void
@@ -2425,8 +2420,8 @@ function LeadCard(p: LeadCardProps) {
   // Result of the last Autopilot tap, shown on the card for ~10 s.
   const [apNote, setApNote] = useState<{ action: "on" | "off"; ok: boolean; text: string } | null>(null)
   const apNoteTimer = useRef<number | null>(null)
-  async function runAutopilot(action: "on" | "off") {
-    const r = await p.onAutopilot(action)
+  async function runAutopilot(action: "on" | "off", startMonths = 0) {
+    const r = await p.onAutopilot(action, startMonths)
     if (apNoteTimer.current) window.clearTimeout(apNoteTimer.current)
     setApNote({ action, ok: r.ok, text: r.message })
     apNoteTimer.current = window.setTimeout(() => setApNote(null), 10000)
@@ -3011,7 +3006,12 @@ function LeadCard(p: LeadCardProps) {
               <Clock className="w-3 h-3 shrink-0" />
               <span className="font-medium">Autopilot</span>
               <span className="opacity-50">·</span>
-              {intakeRow.autopilot_hold_until && new Date(intakeRow.autopilot_hold_until).getTime() > Date.now() ? (
+              {intakeRow.autopilot_hold_until && new Date(intakeRow.autopilot_hold_until).getTime() > Date.now() && !(intakeRow.drip_touch_number ?? 0) ? (
+                <span>
+                  first check-in {group.contactPhone ? "text" : "email"} {autopilotDay(intakeRow.autopilot_hold_until)}
+                  {" · "}stays off Follow Ups until they reply
+                </span>
+              ) : intakeRow.autopilot_hold_until && new Date(intakeRow.autopilot_hold_until).getTime() > Date.now() ? (
                 <span>
                   quiet until {new Date(intakeRow.autopilot_hold_until).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" })}
                   {" · "}{intakeRow.drip_touch_number ?? 0} of 8 check-in {group.contactPhone ? "texts" : "emails"} sent · stays off Follow Ups until they reply
@@ -3368,16 +3368,18 @@ function LeadCard(p: LeadCardProps) {
                   </span>
                 )}
                 {((group.contactPhone && !group.isBadNumber) || (!group.contactPhone && group.email)) && !group.isDnc && !group.isJunk && !group.events.some(e => e.drip_campaign_type === "autopilot") && (
-                  <button
-                    onClick={() => void runAutopilot("on")}
+                  <AutopilotStartMenu
+                    onPick={(months) => void runAutopilot("on", months)}
+                    channel={group.contactPhone ? "text" : "email"}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded bg-sky-900/40 border border-sky-900 text-sky-200 hover:bg-sky-900/60 text-xs font-medium transition-colors"
                     title={group.contactPhone
-                      ? "Fixed check-in texts (now, +30 days, then every 90) — off Follow Ups until they reply"
-                      : "Check-in emails (now, +30 days, then every 90) — off Follow Ups until they reply"}
+                      ? "Fixed check-in texts (first one now or after a wait you pick, +30 days, then every 90) — off Follow Ups until they reply"
+                      : "Check-in emails (first one now or after a wait you pick, +30 days, then every 90) — off Follow Ups until they reply"}
                   >
                     <Hourglass className="w-3.5 h-3.5" />
                     Autopilot
-                  </button>
+                    <ChevronDown className="w-3 h-3" />
+                  </AutopilotStartMenu>
                 )}
                 {apNoteEl(apNote?.action === "on" && !apNote.ok)}
                 {group.contactPhone && (

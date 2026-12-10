@@ -86,6 +86,37 @@ export function reentryPlan(rows: AutopilotRow[], now: Date): ReentryPlan {
   return { received, finished: false, nextAt: new Date(Math.max(now.getTime(), earliest)).toISOString(), lastTextAt }
 }
 
+// Delayed start (Ryan 2026-12-10): the Autopilot tap can wait a few months
+// before the first (or next) check-in — e.g. a price-gap seller he doesn't
+// want texted tomorrow. Stored as autopilot_hold_until, which nextDue() in
+// scripts/autopilot.js (and nextTextAt below) already honour.
+export const AUTOPILOT_START_MONTHS = [0, 3, 6, 9] as const
+
+/** The Pacific calendar day `months` after today, as YYYY-MM-DD (day clamped to the month's end). */
+export function autopilotStartDay(months: number, now: Date = new Date()): string {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(now)
+  const [y, m, d] = today.split("-").map(Number)
+  const lastDay = new Date(Date.UTC(y, m - 1 + months + 1, 0)).getUTCDate()
+  return new Date(Date.UTC(y, m - 1 + months, Math.min(d, lastDay))).toISOString().slice(0, 10)
+}
+
+/** The hold timestamp for a start day: 8 AM PST / 9 AM PDT, before that day's 12–5 PM send window. */
+export function autopilotStartAt(day: string): string {
+  return `${day}T16:00:00.000Z`
+}
+
+/** "Jun 10, 2027" for an ISO time, in Pacific. */
+export function autopilotDay(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" })
+}
+
+/** The line the Follow Ups undo bar / lead card shows after an Autopilot tap. */
+export function autopilotOnMessage(who: string, kind: "text" | "email", next?: { touch: number; at: string | null } | null): string {
+  if (!next?.at) return `${who} is on autopilot — first ${kind} goes out the next weekday afternoon.`
+  if (next.touch > 1) return `${who} is back on autopilot — next ${kind} (#${next.touch} of 8) around ${autopilotDay(next.at)}.`
+  return `${who} is on autopilot — first ${kind} waits until ${autopilotDay(next.at)}.`
+}
+
 /** When the next autopilot text is due, for display. Mirrors nextDue() in scripts/autopilot.js. */
 export function nextTextAt(row: AutopilotStateRow, now: Date = new Date()): { touch: number; at: Date } | null {
   void now // reserved for callers that want "overdue" handling; the date itself is not clamped

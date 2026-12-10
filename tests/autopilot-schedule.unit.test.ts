@@ -90,3 +90,38 @@ describe("nextTextAt", () => {
     expect(nextTextAt({ ...base, autopilot_done_at: "2026-11-01T00:00:00.000Z" })).toBeNull()
   })
 })
+
+// Delayed start (Ryan 2026-12-10): wait 3 / 6 / 9 months before the first check-in.
+import { autopilotStartDay, autopilotStartAt, autopilotOnMessage, AUTOPILOT_START_MONTHS } from "@/lib/autopilotSchedule"
+
+describe("delayed start", () => {
+  it("offers now, 3, 6 and 9 months", () => {
+    expect([...AUTOPILOT_START_MONTHS]).toEqual([0, 3, 6, 9])
+  })
+  it("counts calendar months from the Pacific day", () => {
+    const thu = new Date("2026-12-10T16:00:00Z") // 8 AM Thu Dec 10 PT
+    expect(autopilotStartDay(3, thu)).toBe("2027-03-10")
+    expect(autopilotStartDay(6, thu)).toBe("2027-06-10")
+    expect(autopilotStartDay(9, thu)).toBe("2027-09-10")
+  })
+  it("uses the Pacific day, not UTC, late in the evening", () => {
+    // 10 PM Dec 10 PT is already Dec 11 in UTC
+    expect(autopilotStartDay(6, new Date("2026-12-11T06:00:00Z"))).toBe("2027-06-10")
+  })
+  it("clamps to the end of a shorter month", () => {
+    expect(autopilotStartDay(3, new Date("2026-11-30T20:00:00Z"))).toBe("2027-02-28")
+  })
+  it("holds until the morning of the start day, before the 12–5 PM send window", () => {
+    expect(autopilotStartAt("2027-06-10")).toBe("2027-06-10T16:00:00.000Z")
+  })
+  it("a first-timer with a start date shows that date, not the hold label", () => {
+    const at = nextTextAt({ drip_touch_number: 0, autopilot_since: "2026-12-10T16:00:00.000Z", autopilot_hold_until: "2027-06-10T16:00:00.000Z" })
+    expect(at?.touch).toBe(1)
+    expect(at?.at.toISOString()).toBe("2027-06-10T16:00:00.000Z")
+  })
+  it("says when the first check-in goes", () => {
+    expect(autopilotOnMessage("Skip", "email", { touch: 1, at: "2027-06-10T16:00:00.000Z" })).toBe("Skip is on autopilot — first email waits until Jun 10, 2027.")
+    expect(autopilotOnMessage("Skip", "email", { touch: 1, at: null })).toBe("Skip is on autopilot — first email goes out the next weekday afternoon.")
+    expect(autopilotOnMessage("Pat", "text", { touch: 3, at: "2027-03-10T16:00:00.000Z" })).toBe("Pat is back on autopilot — next text (#3 of 8) around Mar 10, 2027.")
+  })
+})

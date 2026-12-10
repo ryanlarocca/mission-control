@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getLeadsClient, isAnonymousCaller } from "@/lib/leads"
 import { pacificDate } from "@/lib/pacificDate"
-import { reentryPlan } from "@/lib/autopilotSchedule"
+import { reentryPlan, autopilotStartDay, autopilotStartAt, AUTOPILOT_START_MONTHS } from "@/lib/autopilotSchedule"
 
 // Put a person on autopilot, take them off, or undo a just-made switch
 // (Ryan 2026-11-05 — replaces "Long-term nurture" as the park-this-lead
@@ -10,6 +10,9 @@ import { reentryPlan } from "@/lib/autopilotSchedule"
 // reply.
 //
 //   POST { action: "on" }              → enrol; returns `undo` (the before-state)
+//   POST { action: "on", startMonths: 3 | 6 | 9 } → enrol, but the first (or
+//                                         next) check-in waits until that many
+//                                         months from today (Ryan 2026-12-10)
 //   POST { action: "off" }             → stop autopilot; lands them on today's Follow Ups
 //   POST { action: "undo", undo: {…} } → restore the before-state from "on"
 //
@@ -26,6 +29,9 @@ import { reentryPlan } from "@/lib/autopilotSchedule"
 //     #1 ("do you still own it?" is wrong the second time). autopilot_next_at
 //     pins it to 30 days after their last real contact (or now, if later).
 //   - Already got all 8: 409.
+//   - startMonths: autopilot_hold_until = that day (8 AM PT); nextDue() in
+//     scripts/autopilot.js sends nothing before it. Applies on top of the
+//     re-entry date (whichever is later).
 // "off" nulls autopilot_next_at and, unless the person already has a reminder,
 // sets one for today so they don't fall off every list.
 
@@ -34,15 +40,15 @@ export const dynamic = "force-dynamic"
 // autopilot_next_at / autopilot_holds are optional so an older snapshot (taken
 // before those columns existed) still restores.
 interface Snapshot {
-  rows: { id: string; drip_campaign_type: string | null; drip_touch_number: number | null; last_drip_sent_at: string | null; recommended_followup_date: string | null; followup_reason: string | null; autopilot_next_at?: string | null; autopilot_holds?: number | null }[]
+  rows: { id: string; drip_campaign_type: string | null; drip_touch_number: number | null; last_drip_sent_at: string | null; recommended_followup_date: string | null; followup_reason: string | null; autopilot_next_at?: string | null; autopilot_holds?: number | null; autopilot_hold_until?: string | null }[]
   drafts: string[]
 }
 
-const SNAP_COLS = "id, drip_campaign_type, drip_touch_number, last_drip_sent_at, recommended_followup_date, followup_reason, autopilot_next_at, autopilot_holds"
+const SNAP_COLS = "id, drip_campaign_type, drip_touch_number, last_drip_sent_at, recommended_followup_date, followup_reason, autopilot_next_at, autopilot_holds, autopilot_hold_until"
 
 export async function POST(request: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params
-  let body: { action?: string; undo?: Snapshot }
+  let body: { action?: string; undo?: Snapshot; startMonths?: unknown }
   try { body = await request.json() } catch { return NextResponse.json({ error: "Invalid JSON" }, { status: 400 }) }
   const sb = getLeadsClient()
 
@@ -91,6 +97,11 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   }
 
   if (body.action !== "on") return NextResponse.json({ error: "action must be on / off / undo" }, { status: 400 })
+  const startMonths = body.startMonths == null ? 0 : Number(body.startMonths)
+  if (!(AUTOPILOT_START_MONTHS as readonly number[]).includes(startMonths)) {
+    return NextResponse.json({ error: `startMonths must be one of ${AUTOPILOT_START_MONTHS.join(", ")}` }, { status: 400 })
+  }
+  const holdUntil = startMonths > 0 ? autopilotStartAt(autopilotStartDay(startMonths)) : null
   if (cluster.some((r) => r.is_dnc)) return NextResponse.json({ error: `They asked off the list (DNC) — no ${phone ? "texts" : "emails"}` }, { status: 409 })
   if (cluster.some((r) => r.is_junk || String(r.status || "").toLowerCase() === "dead")) {
     return NextResponse.json({ error: "Marked dead / junk — bring them back first" }, { status: 409 })
@@ -124,6 +135,7 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
       followup_reason: r.followup_reason as string | null,
       autopilot_next_at: r.autopilot_next_at as string | null,
       autopilot_holds: r.autopilot_holds as number | null,
+      autopilot_hold_until: r.autopilot_hold_until as string | null,
     })),
     drafts: (drafts ?? []).map((d) => d.id as string),
   }
@@ -148,10 +160,11 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
     autopilot_next_at: plan.nextAt,
     autopilot_holds: 0,
     autopilot_since: now,
-    autopilot_hold_until: null,
+    autopilot_hold_until: holdUntil,
     autopilot_done_at: null,
   }).eq("id", host.id)
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  // next.at null = "the next weekday afternoon" (first-timers).
-  return NextResponse.json({ ok: true, undo, channel: phone ? "text" : "email", next: { touch: plan.received + 1, at: plan.nextAt } })
+  // next.at null = "the next weekday afternoon" (first-timers, no start date).
+  const nextAt = holdUntil && (!plan.nextAt || holdUntil > plan.nextAt) ? holdUntil : plan.nextAt
+  return NextResponse.json({ ok: true, undo, channel: phone ? "text" : "email", next: { touch: plan.received + 1, at: nextAt } })
 }

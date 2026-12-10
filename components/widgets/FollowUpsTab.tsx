@@ -8,6 +8,8 @@ import {
   Sparkles, SkipForward, Eye, ExternalLink, CalendarClock, Ban, ShieldOff, FileText,
 } from "lucide-react"
 import { CallScriptPanel } from "./CallScriptPanel"
+import { AutopilotStartMenu } from "@/components/AutopilotStartMenu"
+import { autopilotOnMessage } from "@/lib/autopilotSchedule"
 import { formatPhone } from "@/lib/utils"
 import { handleSessionExpired } from "@/lib/session-expired"
 import { splitLeadNotes, joinLeadNotes, ryanNotes } from "@/lib/lead-notes"
@@ -790,7 +792,7 @@ export function FollowUpsTab() {
   // Park a lead on autopilot (2026-11-05, replaces Long-term nurture): the
   // 8 fixed check-in texts in scripts/autopilot.js. The card leaves the list
   // at once; an Undo bar restores the reminder + drip it had.
-  async function autopilot(row: ContactRow) {
+  async function autopilot(row: ContactRow, startMonths = 0) {
     setActingOn(row.clusterKey)
     setErr(null)
     dropRow(row.clusterKey)
@@ -798,16 +800,13 @@ export function FollowUpsTab() {
       const res = await fetch(`/api/leads/${row.leadId}/autopilot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "on" }),
+        body: JSON.stringify(startMonths > 0 ? { action: "on", startMonths } : { action: "on" }),
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`)
       const who = row.name || row.phone || row.email || "This lead"
       const next = body.next as { touch: number; at: string | null } | undefined
-      const kind = body.channel === "email" ? "email" : "text"
-      const text = next?.at
-        ? `${who} is back on autopilot — next ${kind} (#${next.touch} of 8) around ${new Date(next.at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "America/Los_Angeles" })}.`
-        : `${who} is on autopilot — first ${kind} goes out the next weekday afternoon.`
+      const text = autopilotOnMessage(who, body.channel === "email" ? "email" : "text", next)
       setUndoBar({
         text,
         run: async () => {
@@ -1241,7 +1240,7 @@ interface CardHandlers {
   onPickInterval: (row: ContactRow, opt: { key: string; label: string; days?: number; months?: number }) => void
   onEmail: (row: ContactRow) => void
   onText: (row: ContactRow) => void
-  onAutopilot: (row: ContactRow) => void
+  onAutopilot: (row: ContactRow, startMonths: number) => void
   onChangeStatus: (row: ContactRow, choice: { status?: string; flag?: "is_junk" | "is_dnc" }) => void
   onSaveNotes: (row: ContactRow, notes: string) => void
 }
@@ -1712,16 +1711,18 @@ function ContactCard({ row, ...h }: { row: ContactRow } & CardHandlers) {
             </span>
           )}
           {((row.phone && !row.badNumber) || (!row.phone && row.email)) && (
-            <button
-              onClick={() => h.onAutopilot(row)}
+            <AutopilotStartMenu
+              onPick={(months) => h.onAutopilot(row, months)}
               disabled={acting}
+              channel={row.phone ? "text" : "email"}
+              align="right"
               title={row.phone
-                ? "Fixed check-in texts (now, +30 days, then every 90) — off this list until they reply"
-                : "Check-in emails (now, +30 days, then every 90) — off this list until they reply"}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-900/60 text-sky-300/90 hover:text-sky-100 hover:bg-sky-950/50 transition-colors disabled:opacity-60 shrink-0"
+                ? "Fixed check-in texts (first one now or after a wait you pick, +30 days, then every 90) — off this list until they reply"
+                : "Check-in emails (first one now or after a wait you pick, +30 days, then every 90) — off this list until they reply"}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-sky-900/60 text-sky-300/90 hover:text-sky-100 hover:bg-sky-950/50 transition-colors disabled:opacity-60"
             >
-              <Bot className="w-3.5 h-3.5" /> Autopilot
-            </button>
+              <Bot className="w-3.5 h-3.5" /> Autopilot <ChevronDown className="w-3 h-3" />
+            </AutopilotStartMenu>
           )}
         </div>
       </div>
