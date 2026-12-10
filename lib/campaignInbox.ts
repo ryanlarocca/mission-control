@@ -828,7 +828,7 @@ async function triageAgentReply(args: { name: string | null; subject: string; bo
   const prompt = `Ryan LaRocca (real estate investor, LRG Homes) emails real estate agents he knows, asking for listings — single-family and 2-15 unit multifamily in the Bay Area under $4M, as-is, quick close. An agent${args.name ? ` (${args.name})` : ""} replied. Classify the reply.
 
 Labels:
-- deal: they offer, mention or tease a specific property, listing, pocket listing or seller they could bring Ryan.
+- deal: they offer, mention or tease a specific property, listing, pocket listing or seller they could bring Ryan, that is still available. News about a property that already sold, closed, or went under contract with someone else ("my listing just sold") is NOT a deal: use interested or other.
 - interested: they want to talk, meet, keep in touch, or will keep him in mind — no specific property yet.
 - question: they ask something about Ryan's buy box, proof of funds, process, commission, or who he is.
 - not_now: friendly no for now ("nothing right now", "check back in spring", "all my listings are retail").
