@@ -64,7 +64,7 @@
     },
     "e80decd1-3888-448b-b428-12294115af36": {
       "name": "MF January 2027 · Warm",
-      "_comment": "The January 2027 warm letters (Ryan 12-9): VIP (20) and WARM (66) records, own QR code each, Call / Text on the warm line 408-493-0632, a video per tier. Both videos are stand-ins (the big-drop letter video) until media day; drop the real files into videos.VIP / videos.WARM.",
+      "_comment": "The January 2027 warm letters (Ryan 12-9): VIP (20) and WARM (66) records, own QR code each, Call / Text on the warm line 408-493-0632, a video per tier. Both videos are stand-ins (the big-drop letter video) until media day; drop the real files into videos.VIP / videos.WARM. Email (Ryan 12-9): his work address ryan@; the page adds \"(letter <code>)\" to the subject so the inbox agent turns the email into a WARM LEAD even from a sender on no card (lib/leadEmailSync.ts); the form's thank-you email goes out from ryan@ too.",
       "lines": {
         "VIP": "+14084930632",
         "WARM": "+14084930632"
@@ -92,7 +92,9 @@
           "poster": "/assets/images/got-a-letter-poster.jpg",
           "label": "Stand-in video (warm)"
         }
-      }
+      },
+      "email": "ryan@lrghomes.com",
+      "email_mailbox": "ryan@lrghomes.com"
     }
   }
 }

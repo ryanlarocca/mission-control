@@ -279,6 +279,20 @@ export function planLeadWrite(msg, rowMessageId, rows, { mailboxLine, windowMs =
 }
 
 /** `subject\n\nbody`, capped — the row's message (same shape as the card's send). */
+/**
+ * The January 2027 warm letter page's Email button (2026-12-09) writes to
+ * ryan@ with "(letter <code>)" at the end of the subject. That code ties the
+ * email to the warm letter even when the sender isn't on any lead card yet, so
+ * it still becomes a lead (Ryan 12-9: "make sure that everything's wired up so
+ * that I still get the lead if they email"). Any 7 letters or digits, like the page's own code check.
+ * @param {unknown} subject
+ * @returns {string | null}
+ */
+export function warmRefCode(subject) {
+  const m = /\(letter ([a-z0-9]{7})\)/i.exec(String(subject || ""))
+  return m ? m[1].toLowerCase() : null
+}
+
 export function leadMessageText(subject, body, max = LEAD_MESSAGE_MAX) {
   const s = String(subject || "").trim() || "(no subject)"
   const b = String(body || "").trim()

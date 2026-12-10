@@ -32,7 +32,7 @@ import { MAILBOX, fetchAll, getSetting, log, ptParts, sb, setSetting, warn } fro
 import { getMessage, listMessageIds } from "./gmail.mjs"
 import { esc, opsSend } from "./telegram.mjs"
 import { ALERT_AFTER, DONE_KEEP, SKIPPED_KEEP, alertDecision, buildPayload, chunk, dropDone, interpretResults, nextStreak, parseSince, recipientsOf, sentMetas, sinceWindow, trimDone } from "./cards.mjs"
-import { LEAD_COLS, buildLeadIndex, clusterProfile, isLeadMessage, leadRowMessageId, matchLeadClusters, planLeadWrite } from "./leadmatch.mjs"
+import { LEAD_COLS, buildLeadIndex, clusterProfile, isLeadMessage, leadRowMessageId, matchLeadClusters, planLeadWrite, warmRefCode } from "./leadmatch.mjs"
 
 export const LEAD_SETTING_KEY = "lead_mail_sync"
 // Any label but bulk mail: the sender has to be a lead's own address (or the
@@ -59,7 +59,8 @@ export function leadInboundCandidates(rows, { index, sinceIso, mailbox = MAILBOX
     if (!r.internal_date || r.internal_date < sinceIso) continue
     const from = String(r.sender || "").trim().toLowerCase()
     if (!from || from === mailbox) continue
-    if (!isLeadMessage(index, { direction: "inbound", from, to: [], threadId: r.thread_id || null })) continue
+    // A warm letter's email (its code in the subject) goes to Mission Control even from a sender on no card yet.
+    if (!isLeadMessage(index, { direction: "inbound", from, to: [], threadId: r.thread_id || null }) && !warmRefCode(r.subject)) continue
     out.push({ gmailId: r.gmail_id, threadId: r.thread_id || null, direction: "inbound", at: r.internal_date, from, subject: r.subject || "", kind: r.kind })
   }
   return out.sort((a, b) => (a.at < b.at ? -1 : 1))
@@ -132,6 +133,7 @@ export async function loadLeadIndex(ctx) {
 /** pollInbox's question: is this email from a lead (then the lead alert covers it — no deal card)? False when the leads can't be read. */
 export async function isLeadSender(ctx, msg) {
   try {
+    if (warmRefCode(msg.subject)) return true // a warm letter's email: the lead email sync alerts it
     const index = await loadLeadIndex(ctx)
     return isLeadMessage(index, { direction: "inbound", from: msg.from?.email, to: recipientsOf(msg.to, msg.cc), threadId: msg.threadId || null })
   } catch (e) {

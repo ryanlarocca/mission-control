@@ -38,7 +38,9 @@ import {
   leadRowMessageId,
   matchLeadClusters,
   planLeadWrite,
+  warmRefCode,
 } from "@/scripts/inbox-agent/leadmatch.mjs"
+import { isTestScan, warmTag, warmTier, type WarmTier } from "@/lib/scan"
 
 export { isQuietRequest, MAX_SYNC_MESSAGES }
 
@@ -130,9 +132,10 @@ function prettyPhone(p: string): string {
  *   <b>Re: Offer for 5122 Severance Ct</b>
  *   "Thanks Ryan, we'll look it over…"
  */
-export function leadEmailAlertText(p: Pick<Profile, "name" | "property_address" | "source" | "phone">, msg: Pick<SyncMessage, "from" | "subject">, body: string, opts: { dnc?: boolean; optOut?: boolean } = {}): string {
+export function leadEmailAlertText(p: Pick<Profile, "name" | "property_address" | "source" | "phone">, msg: Pick<SyncMessage, "from" | "subject">, body: string, opts: { dnc?: boolean; optOut?: boolean; warm?: WarmTier | null; test?: boolean; extra?: string[] } = {}): string {
   const esc = (t: string) => t.replace(/[<>&]/g, (c) => (c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&amp;"))
-  const lines = [`📧 <b>Email from a lead</b> (ryan@)${opts.dnc ? " · do-not-contact" : ""}`]
+  const tag = warmTag(opts.warm ?? null)
+  const lines = [`${opts.test ? "TEST · " : ""}${tag ? `<b>${tag}</b> · ` : ""}📧 <b>Email from a lead</b> (ryan@)${opts.dnc ? " · do-not-contact" : ""}`]
   if (p.source) lines.push(`[${esc(p.source)}]`)
   lines.push(`👤 ${esc(p.name?.trim() || "(no name)")}${p.property_address?.trim() ? ` · ${esc(p.property_address.trim())}` : ""}`)
   if (msg.from) lines.push(`📧 ${esc(msg.from)}`)
@@ -140,6 +143,7 @@ export function leadEmailAlertText(p: Pick<Profile, "name" | "property_address" 
   lines.push(`<b>${esc(msg.subject.trim() || "(no subject)")}</b>`)
   if (body.trim()) lines.push(`"${alertQuote(body.trim())}"`)
   if (opts.optOut) lines.push("🚫 They asked to be removed — marked do-not-contact.")
+  for (const x of opts.extra ?? []) lines.push(x)
   return lines.join("\n")
 }
 
@@ -170,7 +174,7 @@ export async function loadLeadRows(sb: SupabaseClient): Promise<LeadRow[]> {
 }
 
 type Index = ReturnType<typeof buildLeadIndex>
-type AlertJob = { leadId: string; profile: Profile; msg: SyncMessage; body: string; optOut: boolean }
+type AlertJob = { leadId: string | null; profile: Pick<Profile, "name" | "property_address" | "source" | "phone" | "dnc">; msg: SyncMessage; body: string; optOut: boolean; warm?: WarmTier | null; test?: boolean; extra?: string[] }
 type AfterJob = () => Promise<void>
 
 async function stampRow(sb: SupabaseClient, leadId: string, rowMessageId: string): Promise<"stamped" | "duplicate"> {
@@ -244,6 +248,10 @@ async function syncOne(
     return { gmailId: msg.gmailId, leads: [...m.matches.map((x) => ({ leadId: null, card: x.key, name: nameOf(x.key), status: "skipped" as const, reason: `sent to ${m.blast} people — a blast` })), ...skipped], alerted: false, done: true }
   }
 
+  // A warm letter's email (its code in the subject, from the warm page's Email button).
+  const warm = msg.direction === "inbound" && warmRefCode(msg.subject) ? await warmLetterOf(sb, warmRefCode(msg.subject)!) : null
+  if (warm && !m.matches.length) return syncWarmEmail(sb, msg, warm, { ...opts, skipped })
+
   const out: LeadCardResult[] = []
   let done = true
   // One query for every id this message could carry — the unique index is
@@ -299,7 +307,7 @@ async function syncOne(
           const { runAutoStatusForLead } = await import("@/lib/leadStatus")
           await runAutoStatusForLead(rowId).catch((e) => console.warn(`[lead-email-sync] auto-status failed for ${rowId}:`, e instanceof Error ? e.message : String(e)))
         })
-        if (!opts.quiet) opts.queueAlert({ leadId: rowId, profile: { ...profile, dnc: profile.dnc || flags.dnc }, msg, body, optOut: flags.optOut })
+        if (!opts.quiet) opts.queueAlert({ leadId: rowId, profile: { ...profile, dnc: profile.dnc || flags.dnc }, msg, body, optOut: flags.optOut, warm: warm?.tier ?? null })
       }
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e)
@@ -311,12 +319,88 @@ async function syncOne(
   return { gmailId: msg.gmailId, leads: [...out, ...skipped], alerted: false, done }
 }
 
+// ── Warm letter email (2026-12-09) ────────────────────────────────────────
+
+/** The warm letter record behind a code, with its tier and whether it's still a test (seed / no drop date yet). */
+export interface WarmLetter { id: string; campaign_id: string; tier: WarmTier; test: boolean; name: string | null; address: string | null }
+async function warmLetterOf(sb: SupabaseClient, code: string): Promise<WarmLetter | null> {
+  const { data, error } = await sb.from("mail_records").select("id, campaign_id, piece, arm, is_seed, printed_name, owner_name, site_address, site_city").ilike("scan_code", code).limit(1)
+  if (error) throw new Error(`warm letter lookup failed: ${error.message}`)
+  const r = (data ?? [])[0] as { id: string; campaign_id: string; piece: string | null; arm: string | null; is_seed: boolean | null; printed_name: string | null; owner_name: string | null; site_address: string | null; site_city: string | null } | undefined
+  const tier = r ? warmTier(r) : null
+  if (!r || !tier) return null
+  const { data: c } = await sb.from("campaigns").select("first_drop_date").eq("id", r.campaign_id).maybeSingle()
+  return {
+    id: r.id, campaign_id: r.campaign_id, tier,
+    test: isTestScan(r, (c as { first_drop_date: string | null } | null)?.first_drop_date ?? null),
+    name: r.printed_name?.trim() || r.owner_name?.trim() || null,
+    address: [r.site_address?.trim(), r.site_city?.trim()].filter(Boolean).join(", ") || null,
+  }
+}
+
+/** The lead row for a warm letter's email from someone on no card yet: an inbound email lead linked to their letter. */
+export function buildWarmEmailLead(msg: SyncMessage, warm: WarmLetter, rowMessageId: string): Record<string, unknown> {
+  const tag = warmTag(warm.tier)
+  return {
+    lead_type: "email",
+    twilio_number: SYNC_MAILBOX_LINE,
+    status: "new",
+    caller_phone: null,
+    name: warm.name,
+    property_address: warm.address,
+    source: "WARM-JAN-2027",
+    source_type: "direct_mail",
+    email: msg.from.trim().toLowerCase(),
+    message: [`${tag} — emailed about their January warm letter`, leadMessageText(msg.subject, leadEmailBody(msg))].join("\n"),
+    gmail_message_id: rowMessageId,
+    gmail_thread_id: msg.threadId,
+    created_at: msg.at,
+    mail_record_id: warm.id,
+    mail_match_method: "auto_code",
+    campaign_id: warm.campaign_id,
+  }
+}
+
+async function syncWarmEmail(
+  sb: SupabaseClient,
+  msg: SyncMessage,
+  warm: WarmLetter,
+  opts: { quiet: boolean; queueAlert: (job: AlertJob) => void; queueAfter: (job: AfterJob) => void; skipped: LeadCardResult[] }
+): Promise<LeadSyncResult> {
+  const key = `warm:${warm.id}`
+  const base = { card: key, name: warm.name }
+  const body = leadEmailBody(msg)
+  const profile = { name: warm.name, property_address: warm.address, source: "WARM-JAN-2027", phone: null, dnc: false }
+  // Test letter (a seed, or the warm mailing hasn't started): the alert only, no lead — same rule as the scan page.
+  if (warm.test) {
+    if (!opts.quiet) opts.queueAlert({ leadId: null, profile, msg, body, optOut: false, warm: warm.tier, test: true, extra: ["🧪 Test letter — no lead made."] })
+    return { gmailId: msg.gmailId, leads: [{ ...base, leadId: null, status: "skipped", reason: "test letter" }, ...opts.skipped], alerted: false, done: true }
+  }
+  const rowMessageId = leadRowMessageId(msg.gmailId, 0, key)
+  const { data: had } = await sb.from("leads").select("id").eq("gmail_message_id", rowMessageId).limit(1)
+  if (had?.length) return { gmailId: msg.gmailId, leads: [{ ...base, leadId: (had[0] as { id: string }).id, status: "duplicate" }, ...opts.skipped], alerted: false, done: true }
+  const row = buildWarmEmailLead(msg, warm, rowMessageId)
+  const { data, error } = await sb.from("leads").insert(row).select("id").single()
+  if (error && isUniqueViolation(error)) return { gmailId: msg.gmailId, leads: [{ ...base, leadId: null, status: "duplicate" }, ...opts.skipped], alerted: false, done: true }
+  if (error) {
+    console.error(`[lead-email-sync] warm lead insert failed for ${msg.gmailId}: ${error.message}`)
+    return { gmailId: msg.gmailId, leads: [{ ...base, leadId: null, status: "skipped", reason: `failed: ${error.message}` }, ...opts.skipped], alerted: false, done: false }
+  }
+  const rowId = (data as { id: string }).id
+  const flags = await afterInbound(sb, rowId, row, body).catch(() => ({ dnc: false, optOut: false }))
+  opts.queueAfter(async () => {
+    const { runAutoStatusForLead } = await import("@/lib/leadStatus")
+    await runAutoStatusForLead(rowId).catch((e) => console.warn(`[lead-email-sync] auto-status failed for ${rowId}:`, e instanceof Error ? e.message : String(e)))
+  })
+  if (!opts.quiet) opts.queueAlert({ leadId: rowId, profile: { ...profile, dnc: flags.dnc }, msg, body, optOut: flags.optOut, warm: warm.tier, extra: ["🆕 New card from their warm letter's email."] })
+  return { gmailId: msg.gmailId, leads: [{ ...base, leadId: rowId, status: "logged" }, ...opts.skipped], alerted: false, done: true }
+}
+
 async function sendAlert(job: AlertJob): Promise<boolean> {
   try {
     const { sendTelegramAlert } = await import("@/lib/leads")
-    const ok = await sendTelegramAlert(leadEmailAlertText(job.profile, job.msg, job.body, { dnc: job.profile.dnc, optOut: job.optOut }), {
-      about: leadEmailAlertAbout(job.leadId, job.msg.from || null, job.profile.phone),
-    })
+    const text = leadEmailAlertText(job.profile, job.msg, job.body, { dnc: job.profile.dnc, optOut: job.optOut, warm: job.warm, test: job.test, extra: job.extra })
+    const ok = await sendTelegramAlert(text, job.leadId ? { about: leadEmailAlertAbout(job.leadId, job.msg.from || null, job.profile.phone) } : undefined)
     if (!ok) console.error(`[lead-email-sync] alert for ${job.msg.gmailId} did not send`)
     return ok
   } catch (e) {
