@@ -28,6 +28,12 @@ export function liveEffects(origin: string): ScanEffects {
     checkback: (record, when, now, opts) => applyCheckback(getLeadsClient(), record, when, now, opts),
     checkbackContact: (record, contact, now, opts) => applyCheckbackContact(getLeadsClient(), record, contact, now, { ...opts, isOwnedNumber }),
     markScanCardsDnc: record => markScanCardsDnc(getLeadsClient(), record.id),
+    // The scanned stamp on the master list (migration 2026-12-10_master_list_scanned).
+    markScanned: async record => {
+      const { data, error } = await getLeadsClient().rpc("master_list_mark_scanned", { p_record: record.id })
+      if (error) throw new Error(error.message)
+      return typeof data === "number" ? data : 0
+    },
     markCardDnc: async lead => (await markContactDnc(getLeadsClient(), lead.id, { addedBy: "system", reason: "took themselves off on their letter page" })).ok,
   }
 }

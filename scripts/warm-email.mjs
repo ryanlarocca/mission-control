@@ -11,6 +11,8 @@
  *   node scripts/warm-email.mjs preview --round 2026-12 [--day 2026-12-09] [--to ryan@lrghomes.com]   # print a day's batch; --to emails ONE sample
  *   node scripts/warm-email.mjs approve --round 2026-12            # Ryan's go: draft → approved
  *   node scripts/warm-email.mjs send    [--dry-run]                # what the engine's warm-email pass runs
+ *   node scripts/warm-email.mjs autojoin [--dry-run]               # new C cards join the current round (engine, daily)
+ *   node scripts/warm-email.mjs sample  [--dry-run] [--force]      # Friday's 10 random sent emails (engine, Friday AM)
  *
  * build: every Agent or Investor card on ladder C with an email, active
  * (investors joined 2026-12-10, same email: Ryan "they get the same stuff"). Skips anyone with
@@ -21,8 +23,16 @@
  * the day's share goes out spread across the day. Re-checks the card
  * (still C, not do-not-contact), suppression and the campaign list's dead
  * addresses (bounced, bad, unsubscribed) right before each send.
+ * autojoin (Ryan 2026-12-10: "emails should be automatic"): once a day, a
+ * card that became C since the round was built joins it, approved, spread
+ * from today to the round's last day (talked in the last 7 days → the last
+ * day). Unknown address → held, undeliverable → skipped, as in build. After
+ * the round's last day nothing joins until the next month's template exists.
+ * sample (Ryan 2026-12-10): Friday morning, 10 random warm emails sent in the
+ * last 7 days, as one file on Telegram, so he can read what went out.
  */
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { createRequire } from "node:module"
@@ -67,7 +77,15 @@ export const ROUNDS = {
       "Have a great holiday,",
     ],
     defaultOpener: "Ryan here. We've traded emails about deals before, so I wanted to reach out before the holidays.",
+    // Last send day: new C cards join until then (autojoin).
+    end: "2026-12-23",
   },
+}
+/** The round running today: this month's template, if its last day hasn't passed. */
+export function currentRound(today) {
+  const key = today.slice(0, 7)
+  const r = ROUNDS[key]
+  return r && (!r.end || today <= r.end) ? { key, end: r.end ?? `${key}-28` } : null
 }
 // The number = the agents line (Ryan 2026-12-08: one number on both agent
 // emails, "this will be how we track these going forward"). Calls and texts to
@@ -156,8 +174,9 @@ function daysBetween(start, end) {
 }
 
 // ── build ───────────────────────────────────────────────────────────────────
-async function build({ round, start, end, limit, apply }) {
+async function build({ round, start, end, limit, apply, autoApprove = false, log = console.log }) {
   if (!ROUNDS[round]) throw new Error(`no template for round ${round}`)
+  const console = { log }
   const client = sb()
   const today = laDay()
   const cards = await all(client, "relationships", "id, name, email, notes, status, ladder, category", (q) => q.eq("ladder", "C").in("category", WARM_CATEGORIES).eq("status", "active").not("email", "is", null))
@@ -189,7 +208,10 @@ async function build({ round, start, end, limit, apply }) {
     row.body = renderText(round, o.first_name, o.opener)
     if (v.result === "undeliverable") { row.status = "skipped"; row.note = "address check: undeliverable" }
     else if (v.result === "unknown") { row.status = "held"; row.note = "address check could not confirm it" }
-    else if (recent.has(c.id)) { row.status = "held"; row.note = "talked in the last 7 days" }
+    else if (recent.has(c.id)) {
+      if (autoApprove) { row.status = "approved"; row.send_on = end; row.note = "talked in the last 7 days: sent on the round's last day" }
+      else { row.status = "held"; row.note = "talked in the last 7 days" }
+    } else if (autoApprove) row.status = "approved"
     rows.push(row)
     i++
     if (i % 25 === 0) console.log(`  ${i}/${todo.length}…`)
@@ -198,17 +220,82 @@ async function build({ round, start, end, limit, apply }) {
   await Promise.all(Array.from({ length: 6 }, async () => { while (queue.length) await one(queue.shift()) }))
   rows.sort((a, b) => a.email.localeCompare(b.email))
   // spread the sendable ones evenly over the days
-  const sendable = rows.filter((r) => r.status === "draft")
+  const sendable = rows.filter((r) => (r.status === "draft" || r.status === "approved") && !r.send_on)
   sendable.forEach((r, k) => { r.send_on = days[Math.floor((k * days.length) / sendable.length)] })
   const tally = rows.reduce((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {})
   console.log(`built: ${JSON.stringify(tally)} · ~${Math.ceil(sendable.length / days.length)}/day over ${days.length} days (${start} → ${end})`)
   console.log(`with a personal opener: ${rows.filter((r) => r.opener).length}`)
-  if (!apply) { for (const r of rows.slice(0, 8)) console.log(`\n--- ${r.email} [${r.status}${r.note ? `: ${r.note}` : ""}]\n${r.body}`); console.log("\nDRY RUN — add --apply to save"); return }
+  if (!apply) { for (const r of rows.slice(0, 8)) console.log(`\n--- ${r.email} [${r.status}${r.note ? `: ${r.note}` : ""}]\n${r.body}`); console.log("\nDRY RUN — add --apply to save"); return rows }
   for (let k = 0; k < rows.length; k += 100) {
     const { error } = await client.from("warm_emails").upsert(rows.slice(k, k + 100), { onConflict: "round,relationship_id" })
     if (error) throw new Error(`save: ${error.message}`)
   }
   console.log(`saved ${rows.length} rows`)
+  return rows
+}
+
+// ── autojoin (the engine, once a day) ──────────────────────────────────────
+/** Claims a once-only key in campaign_settings; false when it was already taken. */
+async function claimKey(client, key) {
+  const { error } = await client.from("campaign_settings").insert({ key, value: { at: new Date().toISOString() }, updated_at: new Date().toISOString() })
+  if (!error) return true
+  if (error.code === "23505") return false
+  throw new Error(`claim ${key}: ${error.message}`)
+}
+
+/** New C cards join the running round, approved (Ryan 2026-12-10). Returns { joined, note }. */
+export async function runWarmAutoJoin({ dryRun = false, log = console.log, now = new Date() } = {}) {
+  const today = laDay(now)
+  const round = currentRound(today)
+  if (!round) return { joined: [], note: "no round running (next month's email isn't written yet)" }
+  if (laHour(now) < 8) return { joined: [], note: "before 8 AM" }
+  const client = sb()
+  if (!dryRun && !(await claimKey(client, `warm_autojoin:${today}`))) return { joined: [], note: "already ran today" }
+  // Late in the day, today's share has gone out: start tomorrow (or the last day).
+  const tomorrow = new Date(new Date(`${today}T12:00:00Z`).getTime() + 86400000).toISOString().slice(0, 10)
+  const start = laHour(now) < 15 ? today : tomorrow <= round.end ? tomorrow : round.end
+  const rows = await build({ round: round.key, start, end: round.end, apply: !dryRun, autoApprove: true, log: () => {} })
+  const joined = rows.map((r) => ({ email: r.email, status: r.status, send_on: r.send_on ?? null, note: r.note ?? null }))
+  for (const j of joined) log(`warm email ${dryRun ? "would add" : "added"} ${j.email} to round ${round.key}: ${j.status}${j.send_on ? ` on ${j.send_on}` : ""}${j.note ? ` (${j.note})` : ""}`)
+  return { joined, note: joined.length ? null : "no new C cards" }
+}
+
+// ── Friday sample (Ryan 2026-12-10) ─────────────────────────────────────────
+const escHtml = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+/** Friday from 8 AM Pacific, once: 10 random warm emails sent in the last 7 days. Returns { file, caption } or { note }. */
+export async function runWarmWeeklySample({ dryRun = false, force = false, now = new Date(), pick = 10 } = {}) {
+  const today = laDay(now)
+  const weekday = now.toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", weekday: "short" })
+  if (!force && (weekday !== "Fri" || laHour(now) < 8)) return { note: "not Friday morning" }
+  const client = sb()
+  const since = new Date(now.getTime() - 7 * 86400000).toISOString()
+  const sent = await all(client, "warm_emails", "id, relationship_id, email, first_name, subject, body, sent_at", (q) => q.eq("status", "sent").gte("sent_at", since))
+  if (!sent.length) return { note: "no warm emails went out this week" }
+  if (!dryRun && !force && !(await claimKey(client, `warm_sample:${today}`))) return { note: "already sent today" }
+  const chosen = [...sent].sort(() => Math.random() - 0.5).slice(0, pick).sort((a, b) => a.sent_at.localeCompare(b.sent_at))
+  const names = new Map()
+  for (const r of chosen) {
+    const { data } = await client.from("relationships").select("name, category").eq("id", r.relationship_id).maybeSingle()
+    names.set(r.id, data ? `${data.name}${data.category ? ` · ${data.category}` : ""}` : r.email)
+  }
+  const fmt = (iso) => new Date(iso).toLocaleString("en-US", { timeZone: "America/Los_Angeles", weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+  const cards = chosen.map((r, i) => `<section><h2>${i + 1}. ${escHtml(names.get(r.id))}</h2><p class="meta">To ${escHtml(r.email)} · ${escHtml(fmt(r.sent_at))} · “${escHtml(r.subject)}”</p><pre>${escHtml(r.body)}</pre></section>`).join("\n")
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Warm emails this week</title><style>body{font:16px/1.5 -apple-system,system-ui,sans-serif;max-width:680px;margin:0 auto;padding:16px;color:#222}h1{font-size:22px}h2{font-size:18px;margin:28px 0 2px}.meta{color:#666;font-size:14px;margin:0 0 8px}pre{white-space:pre-wrap;font:inherit;background:#f6f6f4;border-radius:8px;padding:12px;margin:0}</style></head><body><h1>Warm emails, week ending ${escHtml(fmt(now.toISOString()).split(",").slice(0, 3).join(","))}</h1><p>${chosen.length} of the ${sent.length} sent in the last 7 days, picked at random.</p>${cards}</body></html>`
+  const file = path.join(os.tmpdir(), `warm-emails-${today}.html`)
+  fs.writeFileSync(file, html)
+  // A PDF reads best in Telegram on the phone; the HTML goes if Chrome won't start.
+  let out = file
+  try {
+    const { chromium } = createRequire(import.meta.url)("playwright")
+    const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch())
+    try {
+      const page = await browser.newPage()
+      await page.setContent(html, { waitUntil: "load" })
+      out = file.replace(/\.html$/, ".pdf")
+      await page.pdf({ path: out, format: "Letter", printBackground: true, margin: { top: "0.5in", bottom: "0.5in", left: "0.5in", right: "0.5in" } })
+    } finally { await browser.close() }
+  } catch (e) { out = file }
+  return { file: out, caption: `📬 Warm emails this week: ${sent.length} went out. Here are ${chosen.length} at random.`, count: chosen.length, total: sent.length }
 }
 
 // ── status / preview / approve ─────────────────────────────────────────────
@@ -333,7 +420,9 @@ if (isMain) {
     else if (cmd === "preview") await preview({ round, day: opt("day"), to: opt("to") })
     else if (cmd === "approve") await approve({ round })
     else if (cmd === "send") console.log(await runWarmEmailSend({ dryRun: args.includes("--dry-run") }))
-    else console.log("usage: build | status | preview | approve | send  (see the header)")
+    else if (cmd === "autojoin") console.log(await runWarmAutoJoin({ dryRun: args.includes("--dry-run") }))
+    else if (cmd === "sample") console.log(await runWarmWeeklySample({ dryRun: args.includes("--dry-run"), force: args.includes("--force") }))
+    else console.log("usage: build | status | preview | approve | send | autojoin | sample  (see the header)")
   } catch (e) {
     console.error(e?.message ?? e)
     process.exit(1)

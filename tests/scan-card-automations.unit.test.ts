@@ -77,7 +77,9 @@ function harness(firstDrop: string | null, opts: { seed?: boolean; leads?: Recor
   }
   const alerts: { text: string; about: string | null }[] = []
   const calls = { scanCard: 0, dnc: 0 }
+  const stamped: string[] = []
   const fx: ScanEffects = {
+    markScanned: async r => { stamped.push(r.id); return 1 },
     alert: async (text, lead) => { alerts.push({ text, about: lead?.id ?? null }); return true },
     addDoNotContact: async () => { calls.dnc++; return { ok: true, line: "🚫 added" } },
     createLead: async () => ({ ok: true, line: "", alerted: true }),
@@ -94,7 +96,7 @@ function harness(firstDrop: string | null, opts: { seed?: boolean; leads?: Recor
     const out = await recordScanEvents(store, { code: "abc1234", visitor_id: visitor, session_id: "session-1", user_agent: IPHONE, events: evs }, fx, now)
     return out.effects
   }
-  return { db, send, alerts, calls, claims, events }
+  return { db, send, alerts, calls, claims, events, stamped }
 }
 
 describe("the event handler makes the card", () => {
@@ -111,6 +113,24 @@ describe("the event handler makes the card", () => {
     expect(h.alerts[0].about).toBe(h.db.tables.leads[0].id)
     expect(h.alerts.map(a => a.text).join("\n")).not.toContain("is already a card")
     expect(h.alerts.map(a => a.text).join("\n")).not.toContain("Already a card")
+  })
+
+  it("the scanned stamp: every real scan stamps the master list (new owner or known card), once a day; test scans never", async () => {
+    const h = harness("2027-01-05")
+    await h.send([{ event: "scan" }], DAY1)
+    await h.send([{ event: "scan" }], DAY1, "visitor-two")
+    await h.send([{ event: "scan" }], DAY2)
+    expect(h.stamped).toEqual([REC, REC])
+    const warm = harness("2027-01-05", { cardLeadId: "past-1", leads: [
+      { id: "past-1", lead_type: "call", caller_phone: "+14085550101", status: "nurture", created_at: "2026-05-01T18:00:00Z" },
+    ] })
+    await warm.send([{ event: "scan" }], DAY1)
+    expect(warm.stamped).toEqual([REC])
+    for (const [drop, seed] of [[null, false], ["2027-02-01", false], ["2027-01-05", true]] as const) {
+      const t = harness(drop, { seed })
+      await t.send([{ event: "scan" }], DAY1)
+      expect(t.stamped).toEqual([])
+    }
   })
 
   it("test scans (seed letter, no first drop date, before the drop) never make a card", async () => {

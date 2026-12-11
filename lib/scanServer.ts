@@ -129,6 +129,8 @@ export interface ScanEffects {
   markScanCardsDnc?(record: ScanRecord): Promise<number>
   /** "Take me off" when the letter's card is a person who reached out before (or a warm letter's card): the whole card goes do-not-contact like any opt-out (lib/dnc markContactDnc). */
   markCardDnc?(lead: LinkedLead): Promise<boolean>
+  /** The scanned stamp (2026-12-10): a real scan stamps the letter's building(s) on the master list (scanned_on, status up to warm). Returns rows stamped. */
+  markScanned?(record: ScanRecord): Promise<number>
 }
 
 // ── Page ──────────────────────────────────────────────────────────────────
@@ -184,7 +186,7 @@ export interface ScanEventResult {
   effects: Promise<ScanEffectOutcome[]>
 }
 
-export interface ScanEffectOutcome { kind: ScanAlertKind; claimed: boolean; alerted: boolean; dnc?: boolean; lead?: boolean; card?: "created" | "past_lead" | "checkback"; cardDnc?: boolean }
+export interface ScanEffectOutcome { kind: ScanAlertKind; claimed: boolean; alerted: boolean; dnc?: boolean; lead?: boolean; card?: "created" | "past_lead" | "checkback"; cardDnc?: boolean; scanned?: number }
 
 /** The one-time claim that makes the letter's card (lib/scanCard) — never per day. */
 export const SCAN_CARD_CLAIM = "scan_card"
@@ -358,6 +360,15 @@ async function applyEffects(
           } else if (card.kind === "opted_out") {
             extra.push("🚫 Off the list — no card made.")
           }
+        }
+      }
+      // The master list is the one truth (Ryan 12-10): every real scan stamps
+      // the letter's building(s) "scanned", card or no card. Quiet on failure.
+      if (!test && p.kind === "scan" && fx.markScanned) {
+        try {
+          result.scanned = await fx.markScanned(record)
+        } catch (e) {
+          console.error("[scan] master list stamp failed:", e instanceof Error ? e.message : String(e))
         }
       }
       if (p.kind === "checkback") {

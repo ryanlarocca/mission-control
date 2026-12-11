@@ -75,7 +75,7 @@ import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, descr
 import { fetchLaneIndex, laneOf, isInvestorCard } from "./campaign-lanes.mjs"
 import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
-import { runWarmEmailSend, sendWarmCanary, WARM_FROM } from "./warm-email.mjs"
+import { runWarmAutoJoin, runWarmEmailSend, runWarmWeeklySample, sendWarmCanary, WARM_FROM } from "./warm-email.mjs"
 import { loadWarmIndex, warmMetricsRange, minusWarm, warmRoundStatus, autopilotRange, rampSentence, shortDay } from "./email-report.mjs"
 import { verifyMany, verifyAction, isDraftEligible, unknownTwice, selectVerifyCandidates, summarizeVerification, summaryLine, isSandboxKey, VerifierAuthError, VERIFIER_ENV, VERIFY_DAILY_MAX_DEFAULT } from "./campaign-verify.mjs"
 
@@ -276,6 +276,20 @@ const VERIFY_DAILY_MAX = Number(process.env.VERIFY_DAILY_MAX || VERIFY_DAILY_MAX
 // ---------- helpers ----------
 function log(msg) {
   console.log(`[campaign] ${msg}`)
+}
+
+/** A file on the campaign bot (same bot and chat as telegram()). Throws when Telegram refuses it. */
+async function telegramDocument(file, caption) {
+  const token = process.env.CAMPAIGN_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN
+  const chatId = process.env.TELEGRAM_CHAT_ID
+  if (!token || !chatId) throw new Error("no campaign bot token / chat id")
+  const form = new FormData()
+  form.set("chat_id", chatId)
+  if (caption) form.set("caption", caption)
+  form.set("document", new Blob([fs.readFileSync(file)]), path.basename(file))
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, { method: "POST", body: form })
+  if (!res.ok) throw new Error(`telegram document REJECTED ${res.status}: ${(await res.text()).slice(0, 200)}`)
+  log(`telegram document sent: ${path.basename(file)}`)
 }
 
 async function telegram(text, buttons, ops = false) {
@@ -826,6 +840,22 @@ async function warmEmailPass() {
   if (out.note) log(`warm email pass: ${out.note}`)
   const failed = (out.skipped ?? []).filter((s) => /^send failed/.test(s.why))
   if (failed.length && !dryRun) await telegram(`⚠️ Warm email: ${failed.length} send(s) failed — ${failed.map((f) => `${f.email}: ${f.why}`).join(" · ").slice(0, 600)}`)
+}
+
+// 2026-12-10 (Ryan: "emails should be automatic"): a card that becomes C
+// joins the running month's warm email by itself, approved, once a day.
+async function warmAutoJoinPass() {
+  const out = await runWarmAutoJoin({ dryRun, log })
+  if (out.note) log(`warm autojoin: ${out.note}`)
+}
+
+// 2026-12-10 (Ryan): Friday morning, 10 random warm emails from the week, as
+// one PDF on the campaign bot, so he can read what's going out.
+async function warmSamplePass() {
+  const out = await runWarmWeeklySample({ dryRun })
+  if (out.note) { log(`warm sample: ${out.note}`); return }
+  if (dryRun) { log(`would telegram the warm sample: ${out.file}`); return }
+  await telegramDocument(out.file, out.caption)
 }
 
 async function warmTextPass() {
@@ -2172,7 +2202,9 @@ if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("send", sendPa
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("round", roundPass)
 // Warm texts don't use the email senders, so they don't wait on the ramp state.
 if (!digestOnly && !manualOnly && doSend) await runPass("warm-text", warmTextPass)
+if (!digestOnly && !manualOnly && doSend) await runPass("warm-autojoin", warmAutoJoinPass)
 if (!digestOnly && !manualOnly && doSend) await runPass("warm-email", warmEmailPass)
+if (!manualOnly) await runPass("warm-sample", warmSamplePass)
 if (!manualOnly) await runPass("digest", digestPass)
 if (rampOk && !digestOnly && !manualOnly && doSend) await runPass("canary", canaryPass)
 if (rampOk && !digestOnly && !verifyOnly) await runPass("judge", judgePass)
