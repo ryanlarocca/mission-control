@@ -126,11 +126,40 @@ Have a great holiday season. I'll be buying again in the new year. Talk soon.`,
   },
 ]
 
+// Investors on ladder D (Ryan 2026-12-10: same cold emails as the agents,
+// with the agent-only lines swapped). Fixed copy, never the per-person
+// composer (its prompt is written to agents) and never the DB overrides.
+export const INVESTOR_TOUCHES = [
+  {
+    touch: 1,
+    label: "Cold email #1 (investor)",
+    subject: "Buying in the South Bay again",
+    body: `Hi {{first_name}}, Ryan LaRocca with LRG Homes. I'm buying in the South Bay again and wanted to get on your radar. I'm actively buying single-family homes and 2-15 unit multifamily. South Bay is home turf (San Jose, Sunnyvale, Santa Clara) but I'll go anywhere in the Bay under $4M. As-is, quick close, no drama.
+
+If you come across something that isn't a fit for you, a deal you're passing on or one you'd wholesale, I'd genuinely like a look. Just reply here or text me at ${AGENTS_LINE_DISPLAY}.`,
+  },
+  {
+    touch: 2,
+    label: "Cold email #2 (investor)",
+    subject: "the buyer who actually closes",
+    body: `Hi {{first_name}}, quick follow-up on my note from a while back. When I say I make it easy, here's what I mean: no financing contingencies to sweat, proof of funds ready whenever you need it, and a close date that works for you. I close what I put under contract. That's the whole reputation I'm trying to keep.
+
+One relationship, multiple closings. Keep me in mind next time something doesn't fit your box.`,
+  },
+]
+
 // Live copy is in the campaign_templates DB table (editable from Telegram
 // via the copy: command, 2026-08-06); pass its rows as `overrides` (Map of
 // touch_number → {subject, body, label}). The TOUCHES above are the seed
 // and the fallback when no DB row exists.
-export function renderTouch(touchNumber, contact, overrides) {
+export function renderTouch(touchNumber, contact, overrides, { investor = false } = {}) {
+  if (investor) {
+    const t = INVESTOR_TOUCHES.find((x) => x.touch === touchNumber)
+    if (!t) return null // investors get emails #1 and #2 only
+    const first = (contact.first_name || contact.name || "").trim().split(/\s+/)[0] || "there"
+    const fill = (s) => s.replaceAll("{{first_name}}", first)
+    return { placeholder: false, label: t.label, subject: fill(t.subject), body: `${fill(t.body)}\n\n${makeSignature()}` }
+  }
   const file = TOUCHES.find((x) => x.touch === touchNumber)
   const db = overrides?.get?.(touchNumber)
   const t = db ? { label: db.label ?? file?.label, subject: db.subject, body: db.body } : file

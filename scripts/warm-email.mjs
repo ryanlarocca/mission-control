@@ -12,7 +12,8 @@
  *   node scripts/warm-email.mjs approve --round 2026-12            # Ryan's go: draft → approved
  *   node scripts/warm-email.mjs send    [--dry-run]                # what the engine's warm-email pass runs
  *
- * build: every Agent card on ladder C with an email, active. Skips anyone with
+ * build: every Agent or Investor card on ladder C with an email, active
+ * (investors joined 2026-12-10, same email: Ryan "they get the same stuff"). Skips anyone with
  * a touch in the last 7 days (held). Checks each address (MillionVerifier):
  * undeliverable → skipped, unknown → held. Writes the opener with the model
  * (rules below), spreads send days evenly from --start to --end.
@@ -75,7 +76,7 @@ export const ROUNDS = {
 // unsent ones were switched in the table the same night.
 export const SIGNATURE = ["Ryan LaRocca", "LRG Homes", "(650) 910-4007", "lrghomes.com"]
 
-const OPENER_RULES = `You write ONE opening line for Ryan LaRocca's personal Christmas email to a real estate agent he has dealt with. Ryan is a South Bay (San Jose area) investor who buys houses that need work and 4-10 unit buildings. The line goes right after "Hi <first name>," and before "Merry Christmas!".
+const OPENER_RULES = `You write ONE opening line for Ryan LaRocca's personal Christmas email to a real estate agent or fellow investor he has dealt with. Ryan is a South Bay (San Jose area) investor who buys houses that need work and 4-10 unit buildings. The line goes right after "Hi <first name>," and before "Merry Christmas!".
 
 Use the card notes. Today is {{today}}.
 1. If the notes show a specific property this agent sent or worked with Ryan in the last 3 months (on or after {{cutoff}}) AND it is his kind of deal (a house or a 2-10 unit building in the Bay Area that needs work or is off-market), write a short line about that property: thank them or ask what happened to it ("Did the Morgan Hill house end up selling? Thanks for sending it my way."). Name the street or city only if the notes do.
@@ -133,6 +134,7 @@ export function buildMime({ to, subject, body, header }) {
 }
 
 // Campaign-list statuses that mean "never email this address again".
+const WARM_CATEGORIES = ["Agent", "Investor"]
 const DEAD_EMAIL_STATUSES = ["bounced", "bad_email", "unsubscribed", "suppressed", "invalid"]
 const laDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })
 const laHour = (d = new Date()) => Number(d.toLocaleString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", hour12: false })) % 24 + d.getMinutes() / 60
@@ -158,7 +160,7 @@ async function build({ round, start, end, limit, apply }) {
   if (!ROUNDS[round]) throw new Error(`no template for round ${round}`)
   const client = sb()
   const today = laDay()
-  const cards = await all(client, "relationships", "id, name, email, notes, status, ladder, category", (q) => q.eq("ladder", "C").eq("category", "Agent").eq("status", "active").not("email", "is", null))
+  const cards = await all(client, "relationships", "id, name, email, notes, status, ladder, category", (q) => q.eq("ladder", "C").in("category", WARM_CATEGORIES).eq("status", "active").not("email", "is", null))
   const existing = new Set((await all(client, "warm_emails", "id, relationship_id", (q) => q.eq("round", round))).map((r) => r.relationship_id))
   const supp = new Set((await all(client, "suppression", "id, email")).map((s) => lc(s.email)).filter(Boolean))
   // An address the campaign already knows is dead or opted out (bounced, unsubscribed…) is skipped too.
@@ -261,7 +263,7 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
   const gmail = dryRun ? null : await gmailClientFor(WARM_FROM)
   const sent = [], skipped = []
   for (const r of due.slice(0, n)) {
-    const { data: card } = await client.from("relationships").select("name, ladder, status, email").eq("id", r.relationship_id).maybeSingle()
+    const { data: card } = await client.from("relationships").select("name, ladder, status, email, category").eq("id", r.relationship_id).maybeSingle()
     const why = !card ? "card deleted" : card.status === "do_not_contact" ? "card is do-not-contact" : card.ladder !== "C" ? `card is no longer warm (${card.ladder ?? "unsorted"})` : supp.has(lc(r.email)) ? "on the do-not-email list" : dead.has(lc(r.email)) ? `address is ${dead.get(lc(r.email))} on the campaign list` : null
     if (why) {
       skipped.push({ email: r.email, why })
@@ -273,7 +275,7 @@ export async function runWarmEmailSend({ dryRun = false, log = console.log } = {
       const res = await gmail.users.messages.send({ userId: "me", requestBody: { raw: b64url(buildMime({ to: r.email, subject: r.subject, body: r.body, header: ROUNDS[r.round]?.header })) } })
       await client.from("warm_emails").update({ status: "sent", sent_at: new Date().toISOString(), gmail_message_id: res.data.id, gmail_thread_id: res.data.threadId, updated_at: new Date().toISOString() }).eq("id", r.id)
       await ensureReplyContact(client, r, card, res.data.threadId)
-      await client.from("relationship_touches").insert({ relationship_id: r.relationship_id, modality: "email", action: "sent", message: `${r.subject}\n${r.body}`.slice(0, 4000), category_at_touch: "Agent", tier_at_touch: "C", gmail_message_id: res.data.id, gmail_thread_id: res.data.threadId })
+      await client.from("relationship_touches").insert({ relationship_id: r.relationship_id, modality: "email", action: "sent", message: `${r.subject}\n${r.body}`.slice(0, 4000), category_at_touch: card?.category ?? "Agent", tier_at_touch: "C", gmail_message_id: res.data.id, gmail_thread_id: res.data.threadId })
       sent.push({ email: r.email, name: card.name })
     } catch (e) {
       await client.from("warm_emails").update({ status: "failed", error: String(e?.message ?? e).slice(0, 300), updated_at: new Date().toISOString() }).eq("id", r.id)

@@ -54,6 +54,30 @@ async function fetchLadderC(sb: SupabaseClient): Promise<Card[]> {
   return out
 }
 
+/**
+ * Addresses we can't email (2026-12-10): bounced or bad on the cold list, or
+ * the warm email's address check said undeliverable / the cold list said
+ * bounced. A C card whose email is one of these gets the warm text instead.
+ * Opt-outs (unsubscribed) are NOT here: they said stop, not "wrong address".
+ */
+async function fetchDeadEmails(sb: SupabaseClient): Promise<Set<string>> {
+  const out = new Set<string>()
+  const add = (e: unknown) => { const v = String(e ?? "").trim().toLowerCase(); if (v) out.add(v) }
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from("campaign_contacts").select("id, email").in("status", ["bounced", "bad_email", "invalid"]).order("id", { ascending: true }).range(from, from + 999)
+    if (error) throw new Error(`dead emails: ${error.message}`)
+    for (const r of data ?? []) add(r.email)
+    if (!data || data.length < 1000) break
+  }
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from("warm_emails").select("id, email, note").eq("status", "skipped").order("id", { ascending: true }).range(from, from + 999)
+    if (error) throw new Error(`dead warm emails: ${error.message}`)
+    for (const r of data ?? []) if (/undeliverable|bounced/i.test(String(r.note ?? ""))) add(r.email)
+    if (!data || data.length < 1000) break
+  }
+  return out
+}
+
 async function fetchCard(sb: SupabaseClient, id: string): Promise<Card | null> {
   const { data, error } = await sb.from("relationships").select(CARD_COLS).eq("id", id).maybeSingle()
   if (error) throw new Error(`card: ${error.message}`)
@@ -71,7 +95,8 @@ interface CardState {
 
 /** Everyone in the pool with their warm-text history, due date and short-rope verdict. */
 async function loadPool(sb: SupabaseClient, now: Date): Promise<CardState[]> {
-  const cards = (await fetchLadderC(sb)).filter(inWarmTextPool)
+  const dead = await fetchDeadEmails(sb)
+  const cards = (await fetchLadderC(sb)).filter((c) => inWarmTextPool(c, dead))
   if (!cards.length) return []
   const ids = cards.map((c) => c.id)
   const [{ data: texts, error: tErr }, { data: inbound, error: iErr }] = await Promise.all([
@@ -203,7 +228,7 @@ async function draftFor(card: Card, thread: ThreadMessage[], earlier: string[], 
     notes: card.notes ?? "",
     hasNotes: !!String(card.notes ?? "").trim(),
     everContacted,
-    category: "Agent",
+    category: card.category === "Investor" ? "Investor" : "Agent",
     intent: "Deal",
     familiarity: everContacted ? "Knows" : "Reintro",
   }

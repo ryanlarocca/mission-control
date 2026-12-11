@@ -27,6 +27,15 @@ describe("warm texts: who is in the pool", () => {
     expect(inWarmTextPool(card({ phone: null }))).toBe(false)
     expect(inWarmTextPool(card({ phone: "555-0101" }))).toBe(false)
   })
+  it("takes investors too (2026-12-10)", () => {
+    expect(inWarmTextPool(card({ category: "Investor" }))).toBe(true)
+    expect(inWarmTextPool(card({ category: "Investor", email: "inv@example.com" }))).toBe(false)
+  })
+  it("a bounced or bad email counts as no email: text them instead", () => {
+    const dead = new Set(["gone@example.com"])
+    expect(inWarmTextPool(card({ email: "Gone@Example.com " }), dead)).toBe(true)
+    expect(inWarmTextPool(card({ email: "fine@example.com" }), dead)).toBe(false)
+  })
   it("treats a blank email as no email and a legacy category label as its type", () => {
     expect(inWarmTextPool(card({ email: "  " }))).toBe(true)
     expect(inWarmTextPool(card({ category: "Property Manager" }))).toBe(false)

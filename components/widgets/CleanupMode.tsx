@@ -64,7 +64,7 @@ const RUNGS: { key: Rung; label: string; hint: string; active: string }[] = [
   { key: "E", label: "Let go", hint: "out",  active: "bg-zinc-500/20 border-zinc-500/50 text-zinc-300" },
 ]
 
-// Investors skip D (no cold email for them).
+// Investors get every rung, D included (2026-12-10).
 const INVESTOR_RUNGS = RUNGS.filter(r => INVESTOR_LADDER.includes(r.key))
 const rungsFor = (t: ContactType) => (t === "Investor" ? INVESTOR_RUNGS : RUNGS)
 

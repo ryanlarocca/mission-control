@@ -72,7 +72,7 @@ import { TOUCHES, renderTouch, nextOffsetDays } from "./campaign-touches.mjs"
 import { loadSenderConfig, loadSenderStates, saveSenderState, capFor, evaluateSenderDay, fetchRelationshipEmails, fetchReplierIds, GENUINE_REPLY_OR, isGenuineReply, isDealReply, fetchLastSenderByContact, fetchLastSendByContact, assignSender, priorityOf, isSenderPaused, pauseLabel, withPause, withResume, withCanaryVerdict } from "./campaign-senders.mjs"
 import { judgeConfigured, connectJudge, disconnectJudge, readCanaryMessages, newestCanary, describePlacement, decideVerdict, canaryOldEnough, planBackfill, stallReason, verdictWord, isJudgeAuthError, judgeErrorText, JUDGE_SEARCH_DAYS, BACKFILL_SEARCH_DAYS } from "./canary-judge.mjs"
 import { AUTO_SEND_KEY, resolveAutoSend, withTouchRegated, removeTripwire, describeRemovedSends, touchesOfRemoves, bounceBreaker, isDayStopped, withDayStop, partitionTouchOne, t1Supply, describeT1Supply, CANARY2_REMINDER_KEY, canary2ReminderDue, canary2ReminderText, withCanary2Reminder, windowStartIso, respreadSlot, isSendDay } from "./campaign-gates.mjs"
-import { fetchLaneIndex, laneOf } from "./campaign-lanes.mjs"
+import { fetchLaneIndex, laneOf, isInvestorCard } from "./campaign-lanes.mjs"
 import { COLD_ROUND_KEY, roundCounts, roundAlerts } from "./campaign-rounds.mjs"
 import { checkRecipientDomain, dnsBlocks, readDnsCache } from "./campaign-dns.mjs"
 import { runWarmEmailSend, sendWarmCanary, WARM_FROM } from "./warm-email.mjs"
@@ -639,7 +639,8 @@ async function draftPass() {
     if (!elig.eligible) { heldByVerify[elig.why] = (heldByVerify[elig.why] || 0) + 1; continue } // stays due; the morning verify pass catches it
     const touch = c.touch_number + 1
     if (touch > COLD_TOUCHES) { waitingNextRound++; continue } // finished this round — waits for the next round's copy
-    const rendered = renderTouch(touch, c, templates)
+    const investor = isInvestorCard(lane.card)
+    const rendered = renderTouch(touch, c, templates, { investor })
     if (!rendered) {
       // sequence complete — park the contact
       if (!dryRun) await sb.from("campaign_contacts").update({ status: "paused", next_touch_at: null }).eq("id", c.id)
@@ -672,7 +673,8 @@ async function draftPass() {
     // Every email in the cold sequence is composed per person from the live
     // template for its touch (email #2 too: an identical body sent twice is
     // refused at send time, and identical bulk text reads as spam).
-    const vt = livePitchVariant(templates.get(touch), c.id, touch) ?? (c.variant ? variants.get(`${touch}:${c.variant}`) : null)
+    // Investors get the fixed investor copy: the composer writes to agents.
+    const vt = investor ? null : livePitchVariant(templates.get(touch), c.id, touch) ?? (c.variant ? variants.get(`${touch}:${c.variant}`) : null)
     if (vt) {
       try {
         if (!editExamples.has(touch)) editExamples.set(touch, await loadEditExamples(sb, touch))

@@ -51,13 +51,22 @@ export function isTextablePhone(phone: string | null | undefined): boolean {
   return d.length === 10 && !/^[01]/.test(d)
 }
 
-/** Agent, ladder C, active, a textable phone, no email. */
-export function inWarmTextPool(card: PoolCard): boolean {
-  if (normalizeCategory(card.category ?? "") !== "Agent") return false
+/** Card types in the warm text round: agents, and investors since 2026-12-10. */
+export const WARM_TEXT_CATEGORIES: readonly string[] = ["Agent", "Investor"]
+
+/**
+ * Agent or investor, ladder C, active, a textable phone, and no email we can
+ * use: none on the card, or one that bounced / failed the address check
+ * (Ryan 2026-12-10: a bad email means "text them instead"). `deadEmails` holds
+ * those addresses, lowercased.
+ */
+export function inWarmTextPool(card: PoolCard, deadEmails?: ReadonlySet<string>): boolean {
+  if (!WARM_TEXT_CATEGORIES.includes(normalizeCategory(card.category ?? ""))) return false
   if (card.ladder !== "C") return false
   if ((card.status ?? "active") !== "active") return false
   if (!isTextablePhone(card.phone)) return false
-  return !String(card.email ?? "").trim()
+  const email = String(card.email ?? "").trim().toLowerCase()
+  return !email || !!deadEmails?.has(email)
 }
 
 // ─── Who is due ─────────────────────────────────────────────────────────────

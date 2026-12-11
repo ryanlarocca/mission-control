@@ -33,12 +33,12 @@ export function usesLadder(category: string | null | undefined): boolean {
   return LADDER_CATEGORIES.includes(String(category ?? "").trim())
 }
 /**
- * Investors have no cold email (the cold list is bought agents), so their
- * rungs are A, B, C (warm: email when we have one, else a text) and let go.
- * Nothing goes out to a C investor until Ryan approves the investor wording:
- * the warm email build and the text round both take agents only.
+ * Investors use the same ladder as agents (Ryan 2026-12-10: "they're going to
+ * get the same stuff"). C = the warm email, or a text when there is no good
+ * email; D = the cold email, with the investor wording of emails #1 and #2
+ * (scripts/campaign-touches.mjs INVESTOR_TOUCHES).
  */
-export const INVESTOR_LADDER: readonly Ladder[] = ["A", "B", "C", "E"]
+export const INVESTOR_LADDER: readonly Ladder[] = LADDER
 
 export function isLadder(v: unknown): v is Ladder {
   return typeof v === "string" && (LADDER as readonly string[]).includes(v)

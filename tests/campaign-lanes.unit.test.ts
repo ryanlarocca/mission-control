@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest"
-import { laneOfCard, buildLaneIndex, laneOf, last10 } from "../scripts/campaign-lanes.mjs"
+import { laneOfCard, buildLaneIndex, laneOf, last10, isInvestorCard } from "../scripts/campaign-lanes.mjs"
+import { renderTouch } from "../scripts/campaign-touches.mjs"
 
 const card = (o: Record<string, unknown>) => ({ id: "r" + Math.random(), status: "active", ladder: null, email: null, phone: null, alt_phones: [], ...o })
 
@@ -13,10 +14,21 @@ describe("campaign lanes: the card decides", () => {
     expect(laneOfCard(card({ ladder: "E" })).lane).toBe("none")
     expect(laneOfCard(card({ ladder: null })).lane).toBe("none")
   })
-  it("the cold email is agents only: an investor on D gets nothing", () => {
+  it("the cold email goes to agents and investors on D (2026-12-10), no other type", () => {
     expect(laneOfCard(card({ ladder: "D", category: "Agent" })).lane).toBe("cold")
-    expect(laneOfCard(card({ ladder: "D", category: "Investor" })).lane).toBe("none")
+    expect(laneOfCard(card({ ladder: "D", category: "Investor" })).lane).toBe("cold")
+    expect(laneOfCard(card({ ladder: "D", category: "Vendor" })).lane).toBe("none")
     expect(laneOfCard(card({ ladder: "C", category: "Investor" })).lane).toBe("warm")
+  })
+  it("investors get their own wording of emails #1 and #2, and nothing after", () => {
+    const one = renderTouch(1, { first_name: "Nitin" }, new Map(), { investor: true })
+    expect(one?.body).toContain("Hi Nitin,")
+    expect(one?.body).not.toMatch(/listing|directly from agents/i)
+    const two = renderTouch(2, { first_name: "Nitin" }, new Map(), { investor: true })
+    expect(two?.body).not.toMatch(/listing|both sides/i)
+    expect(renderTouch(3, { first_name: "Nitin" }, new Map(), { investor: true })).toBeNull()
+    expect(isInvestorCard(card({ category: "Investor" }))).toBe(true)
+    expect(isInvestorCard(card({ category: "Agent" }))).toBe(false)
   })
   it("do-not-contact beats any ladder letter", () => {
     expect(laneOfCard(card({ ladder: "D", status: "do_not_contact" }))).toEqual({ lane: "none", why: "do not contact" })
